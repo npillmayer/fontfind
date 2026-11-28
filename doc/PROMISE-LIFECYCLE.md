@@ -16,7 +16,7 @@ go test -race ./locate -run '^TestPromise' -count=1 -timeout=30s
 behind `promise_knownbugs`. The tag has now been removed and the tests run normally.
 Tests use isolated registries and no network.
 `testing/synctest` detects blocked goroutines without sleeps or goroutine-count
-heuristics. The module already requires Go 1.25.6.
+heuristics. The module requires Go 1.27.4.
 
 The following results and reproduction commands record the behavior before the fix.
 

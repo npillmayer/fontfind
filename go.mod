@@ -1,6 +1,6 @@
 module github.com/npillmayer/fontfind
 
-go 1.25.6
+go 1.27.4
 
 require (
 	github.com/flopp/go-findfont v0.1.0
