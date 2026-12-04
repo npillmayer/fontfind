@@ -15,6 +15,7 @@ It stores `fontfind.ScalableFont` values under normalized keys and also manages 
 - `(*Registry).GetFont(normalizedName) (font, error)`
 - `(*Registry).FallbackFont() (font, error)`
 - `NormalizeFontname(name, style, weight) string`
+- `StrictFontKey(request) string`
 
 Behavior note:
 
@@ -30,6 +31,12 @@ may distinguish them. Treat `NormalizeFontname` results as opaque: its former
 lossy keys must be regenerated, including keys in any client-persisted cache.
 The reserved `"fallback"` entry is separate from a request for a family with
 that name.
+
+`StrictFontKey` preserves literal family, numeric weight (including fractions)
+and slant in a namespace separate from legacy requests. The registry stores the
+whole font value, preserving selected match metadata, evidence and provenance.
+Strict pipelines recheck exactness on cache hits; an unverified cached object
+cannot satisfy a strict request.
 
 A registry belongs to a resolution policy. Create a fresh registry when provider
 order, provider configuration, or fallback policy changes. Sharing one registry

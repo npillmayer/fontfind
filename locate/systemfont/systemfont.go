@@ -1,6 +1,7 @@
 package systemfont
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -25,8 +26,10 @@ var USE_SYSTEM_IO IO = nil
 
 // Find creates a FontLocator that resolves fonts from local system sources.
 //
-// appkey identifies the caller's config area used for fontconfig list lookup.
-// io customizes host I/O and may be nil.
+// appkey identifies the caller's config area for saved catalog lookup.
+// io supplies the catalog and selected-font filesystems and may be nil.
+// When both catalogs are absent, directory enumeration uses the host filesystem
+// through go-findfont. Directory results have unverified, unknown attributes.
 // Each locator initializes its own font list once. Create a new locator to
 // reload it. Custom IO must support concurrent calls if the locator is shared.
 func Find(appkey string, io IO) locate.FontLocator {
@@ -42,7 +45,31 @@ func Find(appkey string, io IO) locate.FontLocator {
 	}
 }
 
-// IO decouples font lookup from OS I/O for testability.
+// FindStrict resolves literal families and exact numeric weight/slant from saved
+// catalogs only. It never invokes directory scanning or a catalog exporter.
+// A present fontconfig catalog takes precedence over the saved macOS catalog.
+// Initialization and targeted macOS metadata are cached per locator. Cancellation
+// is checked between synchronous I/O operations; it does not interrupt an OS read.
+func FindStrict(appkey string, host IO) locate.StrictFontLocator {
+	if host == nil {
+		host = &systemIO{}
+	}
+	svc := &systemService{}
+	return func(ctx context.Context, request fontfind.Request) (fontfind.ScalableFont, error) {
+		return svc.lookup(ctx, appkey, host, request, true)
+	}
+}
+
+// FindLocalFontStrict is the one-shot version of FindStrict. Reuse FindStrict to
+// retain catalog initialization and requested-family metadata across lookups.
+func FindLocalFontStrict(ctx context.Context, appkey string, host IO, request fontfind.Request) (fontfind.ScalableFont, error) {
+	return FindStrict(appkey, host)(ctx, request)
+}
+
+// IO supplies configuration and selected-font file access.
+// It does not control go-findfont's host directory enumeration.
+// Custom DirFS results may implement fontfind.LocalPathFS to explicitly expose
+// their backing files; opaque filesystems have no inferred local path.
 type IO interface {
 	UserConfigDir() (string, error)
 	DirFS(string) fs.FS
@@ -56,7 +83,7 @@ func (s *systemIO) UserConfigDir() (string, error) {
 }
 
 func (s *systemIO) DirFS(path string) fs.FS {
-	return os.DirFS(path)
+	return fontfind.LocalDirFS(path)
 }
 
 func (s *systemIO) ReadAll(r io.Reader) ([]byte, error) {
@@ -68,55 +95,61 @@ func (s *systemIO) ReadAll(r io.Reader) ([]byte, error) {
 // If present and configured, FindLocalFont uses the fontconfig
 // system (https://www.freedesktop.org/wiki/Software/fontconfig/).
 //
-// If fontconfig is not configured, FindLocalFont will fall back to scanning
-// system font folders (OS dependent).
+// If the fontconfig catalog is absent, it tries the saved macOS catalog. Only
+// when both catalogs are absent does it scan host font folders (OS dependent).
+// Use FindLocalFontStrict for verified exact matching without directory fallback.
 // Each call loads its own font list; reuse Find's locator to cache initialization.
+// io supplies the catalog and selected-font filesystems; nil uses system I/O.
+// Directory enumeration still uses the host filesystem through go-findfont.
 func FindLocalFont(appkey string, io IO, pattern string, style font.Style, weight font.Weight) (
 	fontfind.ScalableFont, error) {
 	return (&systemService{}).findLocalFont(appkey, io, pattern, style, weight)
 }
 
 func (svc *systemService) findLocalFont(appkey string, io IO, pattern string, style font.Style, weight font.Weight) (fontfind.ScalableFont, error) {
-	//
 	if io == nil {
 		io = &systemIO{}
 	}
-	variants, _ := svc.findFontConfigFont(appkey, io, pattern, style, weight)
-	if variants.Family != "" {
-		if fsys, path, err := wrapDirFS(variants.Path); err == nil {
-			sfnt := fontfind.ScalableFont{
-				Name:   pattern,
-				Weight: weight,
-				Style:  style,
-			}
-			sfnt.SetFS(fsys, path)
-			return sfnt, nil
-		}
-		return fontfind.NullFont, errors.New("path error with fontconfig file path")
-	}
-	if svc.loadedFontConfigListOK { // fontconfig is active, but didn't find a font
-		// therefore don't do a file system scan
-		return fontfind.NullFont, errors.New("no such font")
-	}
-	// otherwise fontconfig is not active => scan file system
-	fpath, err := findfont.Find(pattern) // go-findfont lib does not accept style & weight
-	if err == nil && fpath != "" {
-		tracer().Debugf("%s is a system font: %s", pattern, fpath)
-		if fsys, path, err := wrapDirFS(fpath); err == nil {
-			sfnt := fontfind.ScalableFont{
-				Name:   pattern,
-				Weight: weight,
-				Style:  style,
-			}
-			sfnt.SetFS(fsys, path)
-			return sfnt, nil
-		}
-		return fontfind.NullFont, errors.New("path error with system font file path")
-	}
-	return fontfind.NullFont, errors.New("no such font")
+	r := fontfind.Request{Family: pattern, Weight: float64((int(weight) + 4) * 100), Slant: legacySlant(style)}
+	return svc.lookup(context.Background(), appkey, io, r, false)
 }
 
-func wrapDirFS(fontpath string) (fs.FS, string, error) {
+func (svc *systemService) lookup(ctx context.Context, appkey string, host IO, r fontfind.Request, strict bool) (fontfind.ScalableFont, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return failed(r, failure("", "lookup", r.Family, err))
+	}
+	if strict {
+		if err := r.Validate(); err != nil {
+			return failed(r, err)
+		}
+	}
+	svc.load(appkey, host)
+	if err := ctx.Err(); err != nil {
+		return failed(r, failure(svc.catalog.provider, "lookup", r.Family, err))
+	}
+	if svc.loadErr == nil {
+		return svc.selectCatalog(ctx, host, r, strict)
+	}
+	if strict || svc.catalog.provider != "" || !errors.Is(svc.loadErr, fontfind.ErrNotFound) {
+		return failed(r, svc.loadErr)
+	}
+	// This remains the host-based go-findfont search. No font contents are scanned.
+	file, err := findfont.Find(r.Family)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return failed(r, failure(fontfind.ProviderDirectory, "lookup", r.Family, ctxErr))
+	}
+	if err != nil || file == "" {
+		return failed(r, failure(fontfind.ProviderDirectory, "lookup", r.Family, errors.Join(svc.loadErr, fontfind.ErrNotFound, err)))
+	}
+	f := resource(host, candidate{path: file}, fontfind.ProviderDirectory)
+	setSelection(&f, r, fontfind.Attributes{}, fontfind.MatchUnverified, "")
+	return f, nil
+}
+
+func wrapDirFS(hostio IO, fontpath string) (fs.FS, string, error) {
 	d, f := filepath.Split(fontpath)
-	return os.DirFS(d), f, nil
+	return hostio.DirFS(d), f, nil
 }

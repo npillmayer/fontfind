@@ -5,10 +5,14 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+
+	"github.com/npillmayer/fontfind"
 )
 
 // IO abstracts host environment access for Google-font lookup and caching.
 // It allows tests to replace OS and network interactions with deterministic fakes.
+// Custom DirFS results may implement fontfind.LocalPathFS to explicitly expose
+// their backing files; cache directory strings alone do not establish OS paths.
 type IO interface {
 	Getenv(string) string
 	HTTPGet(string) (*http.Response, error)
@@ -34,7 +38,7 @@ func (systemIO) UserCacheDir() (string, error) {
 }
 
 func (systemIO) DirFS(path string) fs.FS {
-	return os.DirFS(path)
+	return fontfind.LocalDirFS(path)
 }
 
 func (systemIO) Stat(path string) (os.FileInfo, error) {

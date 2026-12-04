@@ -43,7 +43,9 @@ func Default() (fontfind.ScalableFont, error) {
 		Style:  font.StyleNormal,
 		Weight: font.WeightNormal,
 	}
-	sfnt.SetFS(packaged, path)
+	sfnt.SetFSWithProvenance(packaged, path, fontfind.Provenance{
+		Provider: fontfind.ProviderFallback, Source: fontfind.SourceEmbedded, Origin: path,
+	})
 	return sfnt, nil
 }
 
@@ -75,6 +77,9 @@ func FindFallbackFont(pattern string, style font.Style, weight font.Weight) (fon
 	sFont.Name = fname
 	sFont.Style = style
 	sFont.Weight = weight
-	sFont.SetFS(packaged, "packaged/"+fname)
+	path := "packaged/" + fname
+	sFont.SetFSWithProvenance(packaged, path, fontfind.Provenance{
+		Provider: fontfind.ProviderFallback, Source: fontfind.SourceEmbedded, Origin: path,
+	})
 	return sFont, nil
 }

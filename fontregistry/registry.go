@@ -127,3 +127,9 @@ func (fr *Registry) LogFontList(tracer tracing.Trace) {
 func NormalizeFontname(fname string, style xfont.Style, weight xfont.Weight) string {
 	return fmt.Sprintf("font-request:v1:%q:%d:%d", fname, style, weight)
 }
+
+// StrictFontKey keeps literal, numeric requests separate from best-effort keys.
+// Treat this representation as opaque. Validate requests before storing them.
+func StrictFontKey(r fontfind.Request) string {
+	return fmt.Sprintf("font-strict:v1:%q:%g:%q", r.Family, r.Weight, r.Slant)
+}

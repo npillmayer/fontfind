@@ -54,6 +54,9 @@ func findTestFont(testdata embed.FS, pattern string, style font.Style, weight fo
 	sFont.Name = fname
 	sFont.Style = style
 	sFont.Weight = weight
-	sFont.SetFS(testdata, "testdata/"+fname)
+	path := "testdata/" + fname
+	sFont.SetFSWithProvenance(testdata, path, fontfind.Provenance{
+		Provider: fontfind.ProviderTest, Source: fontfind.SourceEmbedded, Origin: path,
+	})
 	return sFont, nil
 }

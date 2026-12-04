@@ -3,139 +3,133 @@ package systemfont
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
-	"io/fs"
-	"path"
+	"math"
+	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/npillmayer/fontfind"
-	"golang.org/x/image/font"
 )
 
-// findFontListConfig will create a sub-filesystem for the user's configuration directory,
-// suffixed with "<appkey>/fontconfig".
-func findFontListConfigDir(appkey string, io IO) (fs.FS, error) {
-	if appkey == "" {
-		return nil, errors.New("missing app-key for font list config search")
-	}
-	uconfdir, err := io.UserConfigDir()
-	if err != nil {
-		return nil, fmt.Errorf("cannot open user configuration directory: %w", err)
-	}
-	fontListConfigDir := path.Join(uconfdir, appkey)
-	tracer().Debugf("fontListConfigDir base = %v", fontListConfigDir)
-	return fs.Sub(io.DirFS(fontListConfigDir), "fontconfig")
-}
+const fontconfigHeader = "fontfind-fontconfig-v1"
 
-func findFontList(appkey string, io IO) (list []byte, err error) {
-	const listfile = "fontlist.txt"
-	var configFS fs.FS
-	configFS, err = findFontListConfigDir(appkey, io)
-	if err != nil {
-		return nil, err
-	}
-	return readFile(configFS, listfile, io)
-}
-
-func readFile(fsys fs.FS, name string, io IO) ([]byte, error) {
-	if readFS, ok := fsys.(fs.ReadFileFS); ok {
-		// Fast file reading within the sandboxed config area.
-		return readFS.ReadFile(name)
-	}
-	// else do it the traditional way
-	file, err := fsys.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	return io.ReadAll(file)
-}
-
-// loadFontConfigList searches the user's configuration directory for a font list file,
-// then reads the file and parses it into a list of font variants.
-// The returned list belongs to the calling locator.
-func loadFontConfigList(appkey string, io IO) ([]fontfind.FontVariantsLocation, bool) {
-	fclist, err := findFontList(appkey, io)
-	if err != nil {
-		return nil, false
-	}
-	var fontConfigDescriptors []fontfind.FontVariantsLocation
-	r := bytes.NewReader(fclist)
-	scanner := bufio.NewScanner(r)
-	ttc := 0
+// Legacy style text is only a best-effort ranking hint, never verified metadata.
+func parseFontconfig(data []byte) ([]candidate, error) {
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	var entries []candidate
+	rich, first := false, true
+	line := 0
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line++
+		s := strings.TrimSuffix(scanner.Text(), "\r")
+		if strings.TrimSpace(s) == "" {
 			continue
 		}
-		fields := strings.Split(line, ":")
-		if len(fields) < 3 {
-			continue
+		if first {
+			first = false
+			if s == fontconfigHeader {
+				rich = true
+				continue
+			}
 		}
-		fontpath := strings.TrimSpace(fields[0])
-		fontname := strings.TrimSpace(fields[1])
-		fontname = strings.TrimPrefix(fontname, ".")
-		fontvari := strings.ToLower(fields[2])
-		if strings.HasSuffix(fontpath, ".ttc") {
-			ttc++
-			continue
+		var c candidate
+		var err error
+		if rich {
+			c, err = parseNumericRow(s)
+		} else {
+			c, err = parseLegacyRow(s)
 		}
-		desc := fontfind.FontVariantsLocation{
-			Family: fontname,
-			Path:   fontpath,
+		if err != nil {
+			return nil, fmt.Errorf("%w: line %d: %v", fontfind.ErrInvalidCatalog, line, err)
 		}
-		if strings.Contains(fontvari, "regular") {
-			desc.Variants = []string{"regular"}
-		} else if strings.Contains(fontvari, "text") {
-			desc.Variants = []string{"regular"}
-		} else if strings.Contains(fontvari, "light") {
-			desc.Variants = []string{"light"}
-		} else if strings.Contains(fontvari, "italic") {
-			desc.Variants = []string{"italic"}
-		} else if strings.Contains(fontvari, "bold") {
-			desc.Variants = []string{"bold"}
-		} else if strings.Contains(fontvari, "black") {
-			desc.Variants = []string{"bold"}
-		}
-		fontConfigDescriptors = append(fontConfigDescriptors, desc)
+		entries = append(entries, c)
 	}
-	if err = scanner.Err(); err != nil {
-		err = fmt.Errorf("encountered a problem during reading of fontconfig font list: %s", fclist)
-		return fontConfigDescriptors, false
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", fontfind.ErrInvalidCatalog, err)
 	}
-	if ttc > 0 {
-		tracer().Infof("skipping %d platform fonts: TTC not yet supported", ttc)
-	}
-	return fontConfigDescriptors, true
+	return entries, nil
 }
 
-type systemService struct {
-	loadFontConfigListTask sync.Once
-	loadedFontConfigListOK bool
-	fontConfigDescriptors  []fontfind.FontVariantsLocation
+func parseNumericRow(line string) (candidate, error) {
+	fields := strings.Split(line, "\t")
+	if len(fields) != 6 {
+		return candidate{}, fmt.Errorf("expected six tab-separated fields")
+	}
+	file, err := strconv.Unquote(`"` + fields[0] + `"`)
+	if err != nil || file == "" {
+		return candidate{}, fmt.Errorf("invalid escaped filename")
+	}
+	family, err := strconv.Unquote(`"` + fields[1] + `"`)
+	if err != nil || strings.TrimSpace(family) == "" {
+		return candidate{}, fmt.Errorf("invalid escaped family")
+	}
+	c := candidate{path: file, attributes: fontfind.Attributes{Family: family}}
+	weight, err := strconv.ParseFloat(fields[2], 64)
+	if err == nil {
+		c.attributes.Weight = openTypeWeight(weight)
+	}
+	switch fields[3] {
+	case "0":
+		c.attributes.Slant = fontfind.SlantUpright
+	case "100":
+		c.attributes.Slant = fontfind.SlantItalic
+	case "110":
+		c.attributes.Slant = fontfind.SlantOblique
+	}
+	if c.attributes.Weight == 0 || c.attributes.Slant == fontfind.SlantUnknown {
+		c.problem = fontfind.ErrUnverified
+	}
+	index, indexErr := strconv.ParseUint(fields[4], 10, 32)
+	variable, varErr := strconv.ParseBool(fields[5])
+	if indexErr != nil || varErr != nil {
+		c.problem = fontfind.ErrUnverified
+	} else if index != 0 || variable {
+		c.problem = fmt.Errorf("%w: named instance or variable face", fontfind.ErrUnsupported)
+	}
+	if collectionPath(file) {
+		c.problem = fmt.Errorf("%w: font collection", fontfind.ErrUnsupported)
+	}
+	return c, nil
 }
 
-// findFontConfigFont searches for a locally installed font variant using the fontconfig
-// system (https://www.freedesktop.org/wiki/Software/fontconfig/).
-// However, we need some preparation from the user to de-couple from the
-// fontconfig library.
-func (svc *systemService) findFontConfigFont(appkey string, io IO, pattern string, style font.Style, weight font.Weight) (
-	desc fontfind.FontVariantsLocation, variant string) {
-	//
-	svc.loadFontConfigListTask.Do(func() {
-		svc.fontConfigDescriptors, svc.loadedFontConfigListOK = loadFontConfigList(appkey, io)
-		tracer().Infof("loaded fontconfig list")
-	})
-	if !svc.loadedFontConfigListOK {
-		return
+func parseLegacyRow(line string) (candidate, error) {
+	sep := strings.Index(line, ": ")
+	style := strings.LastIndex(line, ":style=")
+	if sep < 1 || style <= sep+2 {
+		return candidate{}, fmt.Errorf("unrecognized legacy fc-list record; export %s", fontconfigHeader)
 	}
-	var confidence fontfind.MatchConfidence
-	desc, variant, confidence = fontfind.ClosestMatch(svc.fontConfigDescriptors, pattern, style, weight)
-	tracer().Debugf("closest fontconfig match confidence for %s|%s= %d", desc.Family, variant, confidence)
-	if confidence > fontfind.LowConfidence {
-		return
+	c := candidate{
+		path:        strings.TrimSpace(line[:sep]),
+		attributes:  fontfind.Attributes{Family: strings.TrimSpace(line[sep+2 : style])},
+		legacyStyle: strings.TrimSpace(line[style+7:]),
+		problem:     fontfind.ErrUnverified,
 	}
-	return fontfind.FontVariantsLocation{}, ""
+	if collectionPath(c.path) {
+		c.problem = fmt.Errorf("%w: font collection", fontfind.ErrUnsupported)
+	}
+	return c, nil
+}
+
+// Fontconfig's scale is piecewise linear, not CSS weight / 100.
+// https://github.com/fontconfig/fontconfig/blob/main/src/fcweight.c
+// Keep fractions: rounding could turn a nearby weight into an exact match.
+func openTypeWeight(fc float64) float64 {
+	if math.IsNaN(fc) || fc < 0 || fc > 215 {
+		return 0
+	}
+	points := [...]struct{ fc, ot float64 }{
+		{0, 100}, {40, 200}, {50, 300}, {55, 350}, {75, 380}, {80, 400},
+		{100, 500}, {180, 600}, {200, 700}, {205, 800}, {210, 900}, {215, 1000},
+	}
+	if fc == 0 {
+		return 100
+	}
+	for i := 1; i < len(points); i++ {
+		lo, hi := points[i-1], points[i]
+		if fc <= hi.fc {
+			return lo.ot + (fc-lo.fc)*(hi.ot-lo.ot)/(hi.fc-lo.fc)
+		}
+	}
+	return 0
 }

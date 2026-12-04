@@ -1,6 +1,6 @@
 # Findings and Follow-ups
 
-Updated November 11, 2026. Confirm source-inspection findings with reproductions
+Updated December 4, 2026. Confirm source-inspection findings with reproductions
 before claiming fixes. Keep general fixes in fontfind, not application or TUI
 workarounds.
 
@@ -22,7 +22,7 @@ awaits, deadlines, and search cancellation. See
 
 Legacy adapters still do not make underlying I/O cancellable; see issue 4.
 
-## 2. Truthful Match and Fallback Results: Partly Fixed
+## 2. Truthful Match and Fallback Results: Addressed for Installed Fonts
 
 **Fixed:** the embedded provider previously returned its last candidate even if
 nothing matched. Missing names and mismatched variants now return NullFont and
@@ -34,12 +34,22 @@ Explicit default access through `fallbackfont.Default()` and
 Tests cover matching variants, misses, pipeline continuation, cache behavior,
 and readable defaults in [fallback_test.go](../locate/fallbackfont/fallback_test.go).
 
-**Deferred by agreement:** richer resolution results. System directory searches
-still ignore requested style/weight, returned metadata can repeat the request,
-and the pipeline discards individual provider errors. A future compatible API
-should expose match quality, actual resource metadata, provider provenance, and
-failure reasons. Do not infer an exact match from nil error or from
-`ScalableFont.Style`/`Weight` alone.
+**FONTFIND-01 implemented:** `Request` and `ScalableFont.Match()` separate requested
+attributes from actual numeric weight/slant, match quality and metadata evidence.
+Strict lookup uses a trusted numeric fontconfig catalog or saved macOS catalog
+plus requested-family file metadata. It never uses directory scanning. Legacy
+directory results explicitly report unknown actual attributes and unverified
+quality; legacy fields no longer repeat the requested variant.
+
+Strict pipelines use distinct cache keys and verify selected attributes on hits.
+Both pipelines retain wrapped provider errors; a readable fallback retains the
+unsuccessful lookup status. Catalog duplicates surface ambiguity, and collections,
+variable fonts and unsupported formats are explicit failures. Catalog freshness,
+byte-version retention and application acceptance remain client responsibilities.
+See [HANDOFFS.md](HANDOFFS.md#fontfind-01-verified-installed-font-matches) and the
+[systemfont guide](../locate/systemfont/ReadMe.md) for export and selection policy.
+Google and embedded legacy APIs remain byte-discovery providers; this increment
+does not add strict matching for those sources.
 
 ## 3. Cache Keys and Policy Isolation: Addressed
 
@@ -85,6 +95,43 @@ failures. Keep configuration immutable during use. Shared custom I/O and loggers
 must support concurrent use. Separate registries and locators do not isolate
 shared disk-cache paths or all host filesystem operations.
 
+### Selected-font IO Injection: Fixed
+
+Both system-font lookup routes now construct the selected resource's filesystem
+through the supplied `IO.DirFS`. The resource retains that filesystem for later
+reads, including the `ReadFileFS` fast path. Virtual data takes precedence over
+same-named host files, and virtual read failures propagate without host fallback.
+Nil IO continues to use the OS. Directory enumeration remains host-based through
+`go-findfont`.
+
+Controlled regressions in [io_test.go](../locate/systemfont/io_test.go) reproduce
+the original bypass using a temporary overlay of the old implementation and pass
+with the fix. Existing concurrent locator tests now also check isolated font
+bytes. The saved macOS adapter now follows the same contract for targeted
+metadata reads and subsequent loading. Controlled tests prove virtual metadata
+takes precedence over conflicting host bytes and unrelated families stay unread.
+See [HANDOFFS.md](HANDOFFS.md#fontfind-03-honor-io-for-selected-font-filesystems).
+
+### Resource Provenance and Local Paths: Implemented
+
+`ScalableFont.Path()` retains its filesystem-relative meaning. `Provenance()`
+reports discovery provider, byte source and selected origin; `LocalPath()` adds
+an optional absolute path only when the retained filesystem explicitly supplies
+its OS mapping. System IO provides that capability. Virtual/opaque filesystems
+do not inherit OS paths from catalog labels or cache directory strings, and
+replacing a resource clears its previous provenance.
+
+Google Fonts keeps remote discovery provenance while exposing the actual cached
+file's local path for OS-backed caches. Fresh downloads, file hits and registry
+hits retain it; virtual caches omit the path. Getters perform no I/O. Symlink
+paths are preserved for caller-owned file-identity checks.
+
+Controlled tests cover equal basenames in distinct directories, spaces,
+approximate selections, symlink traversal, relative roots, embedded and virtual
+sources, host-name collisions, and Google cache layouts. See
+[HANDOFFS.md](HANDOFFS.md#fontfind-02-resource-origin-and-local-path-access).
+The macOS catalog route has the same optional local-path and retained-source contract.
+
 ### Remaining Work
 
 Estimates include implementation and regression tests in focused development
@@ -126,11 +173,13 @@ Recommended sequence:
 
 ## Validation
 
-The full offline suite passed with the race detector after the concurrency fixes:
+The full offline suite passed with the race detector after FONTFIND-01, including
+the selected-font IO, provenance and concurrency regressions:
 
 ```sh
-GOOGLE_FONTS_API_KEY= go test -race ./... -count=1 -timeout=60s
+go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
 ```
 
-An empty API key skips the live Google integration test. This covers exercised
-paths, not cancellation or download-coordination guarantees for remaining work.
+The live Google integration test is explicitly skipped; controlled Google tests
+still run. This covers exercised paths, not cancellation or download-coordination
+guarantees for remaining work.

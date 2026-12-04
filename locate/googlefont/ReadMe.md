@@ -30,7 +30,9 @@ Live API usage requires a Google web-fonts API key, either
 
 Clients must provide an application shortname. This shortname is used to
 find/create the cache directory for downloaded font files.
-For `appkey` equal to *myapp*, cached fonts will be located in `os.UserCacheDir()`/*myapp*.
+For `appkey` equal to *myapp*, cached fonts are located under
+`os.UserCacheDir()/myapp/fonts/<family-first-letter>/`. Setting `fonts-cache-dir`
+overrides that base directory; the family-letter subdirectory is still appended.
 (See package os: 
 [os.UserCacheDir](https://pkg.go.dev/os#UserCacheDir))
 
@@ -39,3 +41,17 @@ conf := googlefont.SimpleConfig("myapp") // provide your application shortname
 resolver := googlefont.Find(conf, nil)
 sf, err := locate.ResolveFontLoc(desc, resolver).Font()
 ```
+
+`sf.Path()` remains the cache-relative filename, such as
+`Anonymous Pro-regular.ttf`. With system IO, `sf.LocalPath()` separately supplies
+the absolute cached-file path, on both fresh downloads and existing-file hits.
+`sf.Provenance()` reports provider `google-fonts`, source `download-cache` and the
+selected variant's download URL as `Origin`. Registry hits retain this information.
+
+Virtual or opaque custom caches still report Google Fonts/cache provenance but
+have no local path. Custom `IO.DirFS` results can explicitly provide a known OS
+mapping through `fontfind.LocalPathFS`; `fontfind.LocalDirFS` is available for
+OS-backed caches. Absolute cache directory strings and same-named host files do
+not establish that mapping. Provenance getters perform no requests, filesystem
+access, downloads or copies. A cache path does not guarantee permanent availability
+or pin a particular font version. Download coordination is unchanged.

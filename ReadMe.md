@@ -24,6 +24,7 @@ go get github.com/npillmayer/fontfind
 ### Core types (`package fontfind`)
 
 - `Descriptor`: describes a requested font (`Pattern`, `Style`, `Weight`)
+- `Request`: strict literal family, numeric OpenType/CSS `Weight` (1..1000), and `Slant`
 - `ScalableFont`: describes a resolved font variant and where to load it from
 - `NullFont`: zero-value marker used for unresolved results
 - `FallbackFont()`: returns packaged default fallback (`Go-Regular.otf`)
@@ -36,7 +37,42 @@ binary font data may be obtained.
 - `Name`
 - `ReadFontData() ([]byte, error)` // clients use this to load font data
 - `Path() string`
-- `SetFS(fs fs.FS, path string)`   // used by the resolver pipeline
+- `LocalPath() (string, bool)` // optional absolute OS backing path
+- `Provenance() fontfind.Provenance` // provider, byte source and selected origin
+- `Match() fontfind.MatchInfo` // requested and actual attributes, match quality and evidence
+- `SetFS(fs fs.FS, path string)` // binds bytes and clears previous provider information
+- `SetFSWithProvenance(fs fs.FS, path string, provenance fontfind.Provenance)` // for providers
+
+`Path()` stays relative to the retained filesystem. `LocalPath()` separately
+reports a known absolute OS path, including a downloaded Google Fonts cache file.
+Embedded and virtual resources have no local path; an unknown path does not
+prevent `ReadFontData()`. Both accessors perform no I/O.
+
+`Provenance.Provider` records discovery (`fontconfig`, `macos-catalog`, `directory`, `google-fonts`,
+`fallback` or `test`); `Source` records byte storage (`local-file`, `download-cache`,
+`embedded` or opaque `filesystem`). `Origin` is the selected provider file name
+or URL, not a confirmed OS path or a promise of an exact family/variant match.
+The pipeline and registry retain this information on cache hits.
+
+Custom filesystems may implement `fontfind.LocalPathFS` to explicitly map their
+resources to OS files. `fontfind.LocalDirFS(root)` supplies that capability for
+OS directories and anchors relative roots at construction. Bare `os.DirFS` and
+arbitrary injected filesystems are opaque; their private roots are never guessed.
+Replacing the filesystem/path clears old provenance. Symlink paths are preserved;
+use `os.Stat` and `os.SameFile` to check aliases. Paths do not pin file contents,
+cache lifetime or a font version.
+
+Strict installed-font matching uses `systemfont.FindStrict` and
+`locate.NewStrictResolverPipeline`. `Match().Actual` supplies selected family,
+numeric weight and slant, independently of the request. `Match().IsExact(request)`
+checks verified exact attributes; unknown values remain unknown. `WeightLabel`
+derives a display label without replacing the numeric weight. Replacing the
+resource also clears match metadata.
+
+Fontconfig uses trusted numeric catalog metadata. The saved macOS catalog supplies
+family/path, with weight/slant read only from that family's files. Directory
+results remain explicitly unverified. See the
+[catalog export and strict API documentation](locate/systemfont/ReadMe.md).
 
 ### Resolution API (`package locate`)
 
@@ -54,6 +90,8 @@ Custom pipeline API:
 - `type locate.ResolverPipeline`
 - `locate.NewResolverPipeline(reg, resolvers...)`
 - `(ResolverPipeline).Resolve(ctx, desc)`
+- `locate.NewStrictResolverPipeline(reg, strictResolvers...)`
+- `(StrictResolverPipeline).Resolve(ctx, request)`
 
 Resolution behavior:
 
@@ -65,6 +103,9 @@ Resolution behavior:
 
 By default, `ResolveFontLoc*` uses the global registry singleton.
 If you need per-client cache isolation, build a pipeline with your own registry.
+Strict requests use separate cache keys and validate selected attributes on hits.
+Failed resolution preserves wrapped provider causes through `errors.Is`/`errors.As`;
+a returned fallback never turns failure into successful strict resolution.
 
 ### Resolver providers
 

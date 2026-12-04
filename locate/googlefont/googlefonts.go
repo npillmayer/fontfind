@@ -124,7 +124,11 @@ func (svc *googleService) findGoogleFont(conf schuko.Configuration, pattern stri
 		Style:  style,
 		Weight: weight,
 	}
-	sfnt.SetFS(fsys, name)
+	sfnt.SetFSWithProvenance(fsys, name, fontfind.Provenance{
+		Provider: fontfind.ProviderGoogleFonts,
+		Source:   fontfind.SourceDownloadCache,
+		Origin:   fi.Files[variant],
+	})
 	return sfnt, nil
 }
 

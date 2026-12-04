@@ -81,12 +81,15 @@ type ScalableFont struct {
 	Weight     font.Weight
 	fileSystem fs.FS
 	path       string
+	provenance Provenance
+	localPath  string
+	match      MatchInfo
 }
 
-// SetFS sets file-system and path for loading font bytes.
-func (f *ScalableFont) SetFS(fs fs.FS, path string) {
-	f.fileSystem = fs
-	f.path = path
+// SetFS sets file-system and path for loading font bytes, clearing previous
+// provider information. A local path is retained only via LocalPathFS.
+func (f *ScalableFont) SetFS(fsys fs.FS, path string) {
+	f.SetFSWithProvenance(fsys, path, Provenance{})
 }
 
 // Path returns the path of the font file inside the configured file-system.
@@ -113,13 +116,14 @@ var fallbackFS embed.FS
 
 // FallbackFont returns the default packaged fallback font.
 func FallbackFont() ScalableFont {
-	return ScalableFont{
-		Name:       "Go-Regular.otf",
-		Style:      font.StyleNormal,
-		Weight:     font.WeightNormal,
-		path:       "locate/fallbackfont/packaged/Go-Regular.otf",
-		fileSystem: fallbackFS,
+	f := ScalableFont{
+		Name:   "Go-Regular.otf",
+		Style:  font.StyleNormal,
+		Weight: font.WeightNormal,
 	}
+	path := "locate/fallbackfont/packaged/Go-Regular.otf"
+	f.SetFSWithProvenance(fallbackFS, path, Provenance{Provider: ProviderFallback, Origin: path})
+	return f
 }
 
 // ---------------------------------------------------------------------------

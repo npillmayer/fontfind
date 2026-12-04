@@ -2,6 +2,7 @@ package locate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/npillmayer/fontfind"
@@ -10,7 +11,7 @@ import (
 
 // notFound returns an application error for a missing resource.
 func notFound(res string) error {
-	return fmt.Errorf("font not found: %v", res)
+	return fmt.Errorf("%w: %v", fontfind.ErrNotFound, res)
 }
 
 // fontPlusErr holds the completed search result.
@@ -154,23 +155,37 @@ func searchScalableFont(ctx context.Context, registry FontRegistry, desc fontfin
 		result.font = t
 		return
 	}
+	var failures []error
 	for _, resolver := range resolvers {
 		if err := ctx.Err(); err != nil {
-			result.err = err
+			result.err = errors.Join(append(failures, err)...)
 			return
 		}
-		if f, err := resolver(ctx, desc); err == nil {
+		f, err := resolver(ctx, desc)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			result.err = errors.Join(append(failures, err, ctxErr)...)
+			return
+		}
+		if err == nil {
 			registry.StoreFont(name, f)
 			result.font = f
 			return
-		} else if ctxErr := ctx.Err(); ctxErr != nil {
-			result.err = ctxErr
-			return
+		} else {
+			failures = append(failures, err)
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				result.err = errors.Join(failures...)
+				return
+			}
 		}
 	}
-	result.err = notFound(name)
+	result.err = errors.Join(append([]error{notFound(name)}, failures...)...)
 	if f, err := registry.FallbackFont(); err == nil {
+		info := f.Match()
+		info.Quality = fontfind.MatchUnverified
+		f.SetMatch(info)
 		result.font = f
+	} else {
+		result.err = errors.Join(result.err, err)
 	}
 	return result
 }
