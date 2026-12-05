@@ -160,3 +160,38 @@ func TestStrictPipelineCancellationAndValidation(t *testing.T) {
 		}
 	}
 }
+
+type cancelOnGetRegistry struct {
+	*fontregistry.Registry
+	cancel context.CancelFunc
+}
+
+func (r *cancelOnGetRegistry) GetFont(key string) (fontfind.ScalableFont, error) {
+	f, err := r.Registry.GetFont(key)
+	r.cancel()
+	return f, err
+}
+
+func TestStrictPipelineCancellationDuringCacheLookup(t *testing.T) {
+	r := fontfind.Request{Family: "Requested", Weight: 400, Slant: fontfind.SlantUpright}
+	for _, hit := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		reg := &cancelOnGetRegistry{fontregistry.New(), cancel}
+		if hit {
+			reg.StoreFont(fontregistry.StrictFontKey(r), verifiedResource(r))
+		}
+		calls := 0
+		p := locate.NewStrictResolverPipeline(reg, func(context.Context, fontfind.Request) (fontfind.ScalableFont, error) {
+			calls++
+			return verifiedResource(r), nil
+		})
+		f, err := p.Resolve(ctx, r).Font()
+		cancel()
+		if !errors.Is(err, context.Canceled) || calls != 0 || f.Match().IsExact(r) || f.Path() != "" {
+			t.Fatalf("cache hit=%v: canceled lookup returned %+v, %v; provider calls=%d", hit, f.Match(), err, calls)
+		}
+		if cached, err := reg.Registry.GetFont(fontregistry.StrictFontKey(r)); hit && (err != nil || !cached.Match().IsExact(r)) || !hit && err == nil {
+			t.Fatalf("canceled lookup changed cache: %+v, %v", cached.Match(), err)
+		}
+	}
+}

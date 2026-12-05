@@ -52,8 +52,13 @@ func (p StrictResolverPipeline) search(ctx context.Context, r fontfind.Request) 
 		reg = fontregistry.GlobalRegistry()
 	}
 	key := fontregistry.StrictFontKey(r)
-	if f, err := reg.GetFont(key); err == nil && f.Match().IsExact(r) {
-		result.font = f
+	cached, cacheErr := reg.GetFont(key)
+	if err := ctx.Err(); err != nil {
+		result.err = err
+		return
+	}
+	if cacheErr == nil && cached.Match().IsExact(r) {
+		result.font = cached
 		return
 	}
 	var failures []error

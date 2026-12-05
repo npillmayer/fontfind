@@ -151,5 +151,8 @@ func (svc *systemService) lookup(ctx context.Context, appkey string, host IO, r 
 
 func wrapDirFS(hostio IO, fontpath string) (fs.FS, string, error) {
 	d, f := filepath.Split(fontpath)
+	if d == "" {
+		d = "."
+	}
 	return hostio.DirFS(d), f, nil
 }

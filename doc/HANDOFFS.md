@@ -81,7 +81,11 @@ Implemented API and policy:
   error blocks strict selection; it is not silently discarded to assert uniqueness.
 - Legacy `Find`/`FindLocalFont` still provide best effort: fontconfig patterns may
   be regexes, macOS families remain literal, and known nearby variants report
-  approximation. Directory scanning remains host-based and is used only when
+  approximation. Unsupported candidates do not block an otherwise unique usable
+  best-effort match. If selection fails, their `ErrUnsupported` causes remain in
+  the error chain; ambiguity and other failures still block success. This does
+  not relax strict rejection of unsupported requested-family candidates.
+  Directory scanning remains host-based and is used only when
   catalogs are absent (or appkey is empty). Every directory result is unverified
   with unknown actual family/weight/slant. System-font legacy `Style`/`Weight`
   fields use explicit unknown sentinels when not known/representable, never the
@@ -90,11 +94,14 @@ Implemented API and policy:
   pipelines preserve provider failures for `errors.Is`/`errors.As`, including
   filesystem and cancellation causes. Catalog initialization and targeted macOS
   metadata are cached per locator. Cancellation is checked between synchronous
-  operations; cached metadata is not a byte snapshot or a version lock.
+  operations, including after fontconfig resource binding and strict registry
+  lookup, before accepting a result. Cached metadata is not a byte snapshot or
+  a version lock.
 
 Controlled fixtures are in [catalog_test.go](../locate/systemfont/catalog_test.go),
 [macos_test.go](../locate/systemfont/macos_test.go),
 [policy_test.go](../locate/systemfont/policy_test.go),
+[regression_test.go](../locate/systemfont/regression_test.go),
 [strict_test.go](../locate/strict_test.go) and
 [selection_test.go](../selection_test.go). They cover numeric/slant combinations,
 misleading labels, literal punctuation and normalization, duplicate order,
@@ -103,7 +110,17 @@ virtual/host collisions, cache isolation, cancellation and wrapped failures.
 The macOS collection fixture groups faces under one file's `typefaces` array,
 matching the exporter; collection rejection occurs before opening its bytes.
 
-Validation on 2026-12-04:
+Review fixes on 2026-12-05 add permanent controlled regressions for mixed
+standalone/unsupported candidates in legacy and numeric fontconfig catalogs and
+the macOS catalog/file-metadata routes. They check usable best-effort selection,
+unsupported-only errors, ambiguity, strict rejection, regex matches and export
+order. Cancellation fixtures cancel inside selected-font `DirFS` and strict
+registry lookup, proving that neither boundary can publish a canceled exact
+success; a canceled call does not poison the reusable catalog or mutate the
+registry. The new regression tests reproduced the reviewed failures before the
+fixes and pass afterward.
+
+Validation on 2026-12-05, including the review regressions (all packages pass):
 
 ```sh
 go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
@@ -258,6 +275,10 @@ Implemented API in [provenance.go](../provenance.go):
   preserves symlink spelling (including root `..` traversal). Bare `os.DirFS`,
   virtual and opaque custom filesystems remain unknown. No host-file probing or
   materialization is used. Callers handle aliases with `os.Stat`/`os.SameFile`.
+- A selected bare filename is bound through `IO.DirFS(".")`, so system IO
+  supplies readable bytes and an absolute local path anchored at lookup time.
+  `Path()` stays the basename; custom virtual filesystems still have no inferred
+  local path.
 - Google Fonts reports `google-fonts` discovery and `download-cache` storage,
   for OS-backed, virtual and opaque caches alike. Only known OS-backed caches
   expose a local path, including fresh downloads, file hits and registry hits.
@@ -270,6 +291,11 @@ temporary files/catalogs and mocked Google responses; no installed-font scan or
 live Google API is needed. The macOS-specific acceptance cases are covered by
 [macos_test.go](../locate/systemfont/macos_test.go) and
 [catalog_test.go](../locate/systemfont/catalog_test.go).
+The 2026-12-05 review regression in
+[regression_test.go](../locate/systemfont/regression_test.go) exercises bare
+filenames through both legacy entry points, verifies host/local-path byte
+identity, and retains the selected source after changing the working directory.
+Virtual and missing-virtual cases preserve absent local paths and injected errors.
 
 Agreed contract (implemented for the existing providers):
 
@@ -378,7 +404,8 @@ Current behavior in
   [catalog.go](../locate/systemfont/catalog.go).
 - All successful lookup routes call `wrapDirFS`, which constructs the
   selected font's filesystem through the supplied `IO.DirFS`. The returned
-  resource retains this filesystem. Directory enumeration still delegates
+  resource retains this filesystem. A bare filename uses `IO.DirFS(".")`
+  instead of an invalid empty directory root. Directory enumeration still delegates
   directly to `go-findfont` and uses the host filesystem.
 - [`ScalableFont.SetFS` and `ReadFontData`](../../fontfind/font.go) themselves
   already honor arbitrary `fs.FS` implementations and need no changes. The
@@ -400,6 +427,10 @@ tests now live in [io_test.go](../locate/systemfont/io_test.go) and
 [state_test.go](../locate/systemfont/state_test.go). The directory-route tests
 use go-findfont's existing-path shortcut with controlled host files to exercise
 result wrapping without relying on workstation-installed fonts.
+The 2026-12-05 bare-filename cases in
+[regression_test.go](../locate/systemfont/regression_test.go) also cover injected
+virtual bytes and a missing virtual file despite a real host discovery candidate;
+loading never switches to that host file.
 
 Validation on 2026-12-04: the virtual-only, host-collision, missing-virtual and
 unreadable-virtual regression cases fail against the original implementation
@@ -411,6 +442,8 @@ go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
 ```
 
 The skipped test requires a live Google Fonts API key; Google fixture tests run.
+Revalidated on 2026-12-05 with the same full offline race command, including the
+permanent bare-filename source/provenance and catalog/cancellation regressions.
 
 Required contract:
 

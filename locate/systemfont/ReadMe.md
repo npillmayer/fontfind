@@ -136,6 +136,10 @@ attributes rank candidates by literal family match, slant match and weight
 distance; non-exact selections report approximation. Legacy style text can rank
 an unverified candidate but never supplies its reported attributes. macOS lookup
 uses literal family filtering even through this API to keep file reads scoped.
+Unsupported candidates may be skipped when a unique usable best-effort match
+exists. If selection fails, their errors remain in the error chain; ambiguity
+and other failures still block success. Strict lookup continues to reject any
+unsupported candidate in the requested family.
 
 Only when both catalogs are absent (or appkey is empty) does best effort invoke
 the existing host `go-findfont` scan. Every directory result is unverified with
@@ -148,7 +152,9 @@ Each locator caches catalog initialization and requested macOS file metadata.
 Create a new locator to refresh or retry failures; one-shot APIs initialize each
 time. Shared custom IO must support concurrent calls. Context cancellation is
 checked between synchronous operations and cannot interrupt an in-progress read
-or metadata initialization. Catalogs and metadata are snapshots, not version locks;
+or metadata initialization. Fontconfig checks cancellation after binding the
+selected resource, and the strict pipeline checks it after registry lookup,
+before accepting a match. Catalogs and metadata are snapshots, not version locks;
 later reads can observe changed files. Applications retain/hash bytes as needed.
 
 `IO.DirFS` supplies catalog and selected-font filesystems. Metadata and later

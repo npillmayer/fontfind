@@ -109,6 +109,17 @@ func (s *systemService) selectCatalog(ctx context.Context, host IO, r fontfind.R
 	}
 	var choices []choice
 	var failures []error
+	var unsupported []error
+	rejectCandidate := func(path string, problem error) {
+		err := failure(provider, "candidate", path, problem)
+		if !strict && errors.Is(problem, fontfind.ErrUnsupported) {
+			// Best effort may use another eligible candidate. Retain the
+			// unsupported cause in case selection still fails.
+			unsupported = append(unsupported, err)
+		} else {
+			failures = append(failures, err)
+		}
+	}
 	seen := make(map[string]candidate)
 	for _, c := range candidates {
 		if err := ctx.Err(); err != nil {
@@ -125,7 +136,7 @@ func (s *systemService) selectCatalog(ctx context.Context, host IO, r fontfind.R
 		seen[c.path] = c
 		problem := c.problem
 		if problem != nil && !errors.Is(problem, fontfind.ErrUnverified) {
-			failures = append(failures, failure(provider, "candidate", c.path, problem))
+			rejectCandidate(c.path, problem)
 			continue
 		}
 		a := c.attributes
@@ -137,7 +148,7 @@ func (s *systemService) selectCatalog(ctx context.Context, host IO, r fontfind.R
 			}
 		}
 		if problem != nil && (strict || !errors.Is(problem, fontfind.ErrUnverified)) {
-			failures = append(failures, failure(provider, "candidate", c.path, problem))
+			rejectCandidate(c.path, problem)
 			continue
 		}
 		exact := fontfind.SameFamily(a.Family, r.Family) && a.Weight == r.Weight && a.Slant == r.Slant && problem == nil
@@ -146,6 +157,9 @@ func (s *systemService) selectCatalog(ctx context.Context, host IO, r fontfind.R
 		}
 		if provider != fontfind.ProviderMacOS {
 			f = resource(host, c, provider)
+			if err := ctx.Err(); err != nil {
+				return failed(r, failure(provider, "lookup", c.path, errors.Join(append(failures, err)...)))
+			}
 		}
 		quality := fontfind.MatchApproximation
 		if problem != nil {
@@ -185,6 +199,7 @@ func (s *systemService) selectCatalog(ctx context.Context, host IO, r fontfind.R
 			return choices[0].font, nil
 		}
 	}
+	failures = append(failures, unsupported...)
 	if len(failures) == 0 {
 		failures = append(failures, fontfind.ErrNotFound)
 	}
