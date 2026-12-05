@@ -283,7 +283,7 @@ func TestMatchingOptionsAndConcurrentCalls(t *testing.T) {
 	h := catalogFixture(fontfind.ProviderFontconfig, faceFixture{"/fonts/face.ttf", "Example", 400, fontfind.SlantUpright})
 	for _, options := range []MatchOptions{
 		{}, {AppKey: "app", Catalogs: []CatalogSource{{fontfind.ProviderFontconfig, "catalog"}}},
-		{Catalogs: []CatalogSource{{fontfind.ProviderGoogleFonts, "catalog"}}},
+		{Catalogs: []CatalogSource{{fontfind.ProviderDirectory, "catalog"}}},
 		{AppKey: "app", Generics: map[string][]string{"Example": nil}},
 		{AppKey: "app", Generics: map[string][]string{"Example": {"cursive"}}},
 		{AppKey: "app", Generics: map[string][]string{"Example": {"serif"}, " EXAMPLE ": {"sans-serif"}}},

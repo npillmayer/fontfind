@@ -15,6 +15,14 @@ type report struct {
 	Explanation string              `json:"explanation"`
 	Actual      *actualReport       `json:"actual,omitempty"`
 	Resource    *resourceReport     `json:"resource,omitempty"`
+	Obtained    *obtainedReport     `json:"obtained,omitempty"`
+}
+
+type obtainedReport struct {
+	ByteCount    int    `json:"byte_count"`
+	ExportedPath string `json:"exported_path,omitempty"`
+	CachedPath   string `json:"cached_path,omitempty"`
+	CacheHit     *bool  `json:"cache_hit,omitempty"`
 }
 
 type actualReport struct {
@@ -33,7 +41,11 @@ type resourceReport struct {
 }
 
 func printResult(out io.Writer, result matching.Result, asJSON bool) error {
-	r := report{Confidence: result.Confidence, Explanation: result.Explanation}
+	return printOperationResult(out, result, asJSON, nil)
+}
+
+func printOperationResult(out io.Writer, result matching.Result, asJSON bool, obtained *obtainedReport) error {
+	r := report{Confidence: result.Confidence, Explanation: result.Explanation, Obtained: obtained}
 	if result.Confidence != matching.None {
 		a := result.Actual
 		r.Actual = &actualReport{}
@@ -74,6 +86,15 @@ func printResult(out io.Writer, result matching.Result, asJSON bool) error {
 			fmt.Fprintf(&text, "Local path: %s\n", r.Resource.LocalPath)
 		}
 		fmt.Fprintf(&text, "Source: %s / %s\nOrigin: %s\n", r.Resource.Provider, r.Resource.Source, r.Resource.Origin)
+	}
+	if obtained != nil {
+		fmt.Fprintf(&text, "Obtained: %d bytes\n", obtained.ByteCount)
+		if obtained.CachedPath != "" {
+			fmt.Fprintf(&text, "Cached: %s (reused: %t)\n", obtained.CachedPath, *obtained.CacheHit)
+		}
+		if obtained.ExportedPath != "" {
+			fmt.Fprintf(&text, "Exported: %s\n", obtained.ExportedPath)
+		}
 	}
 	_, err := io.WriteString(out, text.String())
 	return err

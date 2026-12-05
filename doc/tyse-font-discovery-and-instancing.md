@@ -1,6 +1,6 @@
 # fontfind: Find and Obtain Fonts for TySE
 
-**Status:** Saved-catalog matching and `fontfind find` implemented; obtaining and catalog management next  
+**Status:** Saved-catalog matching, static-font obtaining/export, explicit refresh, managed caching and Google Fonts integration implemented in Go and CLI; preparation extensions next  
 **Date:** 2026-12-05
 
 ## Purpose
@@ -318,8 +318,10 @@ This does not alter existing strict rejection rules.
 
 ## Obtaining one concrete font
 
-For an ordinary static font, load and retain its bytes or make a managed cache
-copy. For a collection, establish and extract the selected face; never silently
+Ordinary static fonts can now be loaded into a retained byte snapshot with
+`fontfind.Obtain` and exported to an explicit new file. `fontfind.Cache` stores
+validated snapshots; `googlefont.Obtain` explicitly downloads or reuses a saved
+Google selection. For a collection, establish and extract the selected face; never silently
 take face zero. For a variable font, resolve the requested coordinates and
 produce a fully static instance.
 
@@ -381,8 +383,10 @@ cannot satisfy strict matching. The new confidence levels do not replace
 Collection/variable-font preparation is introduced through the new workflow.
 
 The completed work recorded in [HANDOFFS.md](HANDOFFS.md) remains the foundation.
-The supplied-entry matching operation, saved-catalog adapters and `fontfind find`
-are implemented. Catalog management and the obtaining extensions remain planned.
+The supplied-entry matching operation, saved-catalog adapters and static-font
+obtaining/export are implemented, including `fontfind find`, `obtain` and `export`.
+Explicit catalog refresh, managed caching and Google Fonts integration are also
+implemented. Further catalog/cache management and font preparation remain planned.
 
 ## CLI scope
 
@@ -396,11 +400,12 @@ obtaining/caching/exporting concrete fonts, and explicit collection extraction
 or variable-font instancing. Library operations supply the implementation;
 the CLI adds input/output handling and useful human-readable or JSON reports.
 
-`fontfind find` implements descriptor-file input, preference flags and text/JSON
-output as documented below. Add cache/project-folder configuration and explicit
-catalog refresh as the corresponding library operations become available.
-Google Fonts access, downloads and external instancing follow the caller's
-configured source/backend policy.
+`fontfind find`, `obtain` and `export` share descriptor-file input, preference flags
+and text/JSON output as documented below. `fontfind catalog refresh` explicitly
+regenerates one installed-font catalog or fetches a Google metadata catalog.
+`--catalog google:FILE` enables Google matching explicitly. Obtaining/export can
+use a configured managed cache; `--download` allows a selected Google cache miss
+to use the network. External instancing will follow the caller's backend policy.
 
 ## Implementation sequence (agreed)
 
@@ -424,10 +429,10 @@ only as needed by the working operation and its tests.
    Use urfave/cli/v3 and call the same library operation TySE will use. This
    completes the first increment; do not wait for all obtaining features before
    exercising the CLI.
-4. **Add obtaining and catalog management.** Begin with loading/exporting ordinary
-   static fonts through existing resource APIs. Add catalog refresh commands,
-   cache configuration and Google Fonts integration using existing facilities
-   where possible.
+4. **Add obtaining, caching and catalog refresh (implemented).** Loading/exporting
+   ordinary static fonts, explicit catalog refresh, managed cache configuration
+   and Google Fonts integration are implemented. Further catalog inspection and
+   cache lifecycle operations can extend these APIs separately.
 5. **Add collection extraction and variable-font instancing.** Extend the
    obtaining step with the optional backend, controlled support checks and cache
    handling. Ordinary matching and CLI operations should continue to use the
@@ -644,8 +649,9 @@ conflicts, scoped macOS reads, generic assignments, support versus unknown
 attributes, cancellation and concurrent calls. Command tests cover descriptor
 and flag equivalence, literal commas/keywords, JSON and human output, local and
 virtual provenance, empty/malformed input, help, output errors and exit codes.
-Collection extraction, variable instancing, catalog management, obtaining/export
-commands and Google Fonts catalog integration remain subsequent increments.
+Static-font obtaining/export, explicit refresh, managed caching and Google Fonts
+integration are implemented in the increments below. Collection extraction,
+variable instancing and further catalog/cache management remain later work.
 
 Validated on 2026-12-05 after connecting the catalog readers and CLI:
 
@@ -660,6 +666,393 @@ All passed. The full suites omit only the live Google Fonts network test and
 include the existing strict regression tests. The pure-Go suite and CLI builds
 were rerun with build-cache access after sandbox cache-read denials. The Windows
 check is cross-compilation; native Windows execution was not performed.
+
+### Static obtaining and exporting (implemented)
+
+[`fontfind.Obtain`](../obtain.go) accepts a selected `ScalableFont`, reads its
+retained filesystem once and owns an independent snapshot of the returned bytes.
+It returns `*ObtainedFont` with `Bytes()`, `Size()`, `Source()` and `Export()`:
+
+```go
+obtained, err := fontfind.Obtain(ctx, result.Font)
+if err != nil {
+    return err
+}
+data := obtained.Bytes() // caller-owned bytes for TySE or another font parser
+exportedPath, err := obtained.Export(ctx, "project-fonts/selected.otf")
+```
+
+`Bytes()` returns a copy without IO. Changes to the original source or a caller's
+byte slice cannot change the retained snapshot or later exports. `Source()`
+returns a copy of the original resource and provenance; reading that resource
+again may observe different bytes. Its relative `Path()`, optional `LocalPath()`
+and Google Fonts download-cache provenance remain unchanged. No OS path is
+inferred for an opaque filesystem. The snapshot can be used concurrently.
+
+Obtaining checks the selected bytes, independent of their filename or saved
+catalog claims. It accepts standalone static TrueType and OpenType/CFF SFNT
+fonts with bounded, non-overlapping, uniquely named tables that the existing
+`x/image/sfnt` parser can parse. Collections, variation tables, CFF2 and other
+containers are rejected with `ErrUnsupported`; damaged directories and parser
+failures wrap `ErrInvalidFont`. This checks container structure and parser
+support, not every glyph or downstream renderer behavior. Controlled real-font
+fixtures exercise parsing and loading an outline for both TrueType and CFF.
+
+Obtaining does not reinterpret catalog family/weight/slant, promote confidence,
+fill unknown attributes, or add strict acceptance. It does not retry another
+candidate after a read or validation failure. Read errors preserve their causes
+and provider/resource context; no font is returned on failure. Context is checked
+before reading and after the synchronous read/validation operations. Existing
+`ReadFontData()` and strict lookup keep their contracts.
+
+`ObtainedFont.Export(ctx, destination)` writes the snapshot without rereading
+the source and returns the completed file's absolute path. Its parent directory
+must already exist. Parent symlinks are resolved while preserving the meaning
+of symlink/`..` traversal; the destination file itself is never followed or
+overwritten. Existing files, symlinks, source aliases and identical copies all
+produce an error preserving `fs.ErrExist`. There is no overwrite option in this
+increment. The output's extension is caller-selected; the bytes are unchanged.
+
+Export stages a mode-0600 file in the destination directory, writes all bytes,
+syncs and closes it, then publishes it with an atomic no-replace hard link. A
+filesystem without hard-link support returns an error. This gives complete-file
+visibility, without claiming directory durability after a system crash. A race
+with another writer cannot clobber its file. Callers must not concurrently rename
+the destination directory. Ordinary failures remove temporary files; cleanup
+failures are reported. If publication succeeded but cleanup failed, the returned
+path identifies the complete file alongside the error. Cancellation before
+publication prevents export; cancellation after publication does not undo it.
+
+The CLI adds two commands with the same catalog, descriptor, preference, generic
+assignment and report flags as `find`:
+
+```sh
+/tmp/fontfind obtain --catalog fontconfig:/path/fontlist.txt \
+  --descriptor request.json --json
+/tmp/fontfind export --catalog fontconfig:/path/fontlist.txt \
+  --descriptor request.json --output project-fonts/selected.otf --json
+```
+
+`obtain` loads and validates the selected bytes in memory and reports their
+count; it creates no cache or output file. `export` additionally requires
+`--output FILE` and writes the snapshot there. Neither command emits binary
+font data to stdout. JSON adds `obtained.byte_count` and, for export,
+`obtained.exported_path`. The existing `resource` fields continue to describe
+the original source, so a virtual source's `local_path` remains absent even
+after an explicit local export. Text output adds corresponding obtaining and
+export lines. The CLI uses these library operations directly.
+
+Exit 0 means the requested operation completed, including a `LOW` match. `NONE`
+returns exit 1 without reading font bytes or creating an output. Read, validation,
+export and report errors return exit 2. A successful match is not printed before
+obtaining/export completes. If report output fails after publication, stderr
+identifies the completed file; it is not rolled back. `find` remains unchanged.
+
+Permanent controlled tests cover real TrueType/CFF snapshots, both source read
+interfaces, source and caller-buffer mutation, original provenance (including
+Google cache and virtual filesystems), unsupported/invalid bytes, read failures,
+cancellation and concurrent calls. Export tests inject create, short-write,
+write, sync, close, publication and cleanup failures, and exercise destination
+collisions, competing writers, symlinks, relative paths and source aliases.
+CLI tests cover all three saved catalog formats, flags/descriptors, preserved
+confidence and unknown attributes, human/JSON output, exit codes, no-match/read
+failures, destination protection and report failure after a completed export.
+
+Managed caches, explicit Google downloads and catalog refresh follow below.
+Collection extraction and variable-font instancing remain later increments.
+The obtaining/export increment adds no dependencies or external execution.
+
+Validated on 2026-12-05 after adding obtaining/export:
+
+```sh
+go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go build -o /tmp/fontfind-static-cli ./cmd/fontfind
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/fontfind-static-cli.exe ./cmd/fontfind
+```
+
+All passed. The full suites omit only the live Google Fonts network test and
+include all existing strict regression tests. The pure-Go suite was rerun with
+build-cache access after a sandbox cache-read denial. Windows was cross-compiled;
+native Windows execution was not performed.
+
+### Explicit catalog refresh (implemented)
+
+Refresh is a separate, explicitly invoked operation in `locate/systemfont`:
+
+```go
+saved, err := systemfont.RefreshCatalog(ctx, systemfont.RefreshOptions{
+    Provider: fontfind.ProviderFontconfig,
+    AppKey:   "myapp",
+}, nil)
+```
+
+`RefreshOptions` requires a provider: `ProviderFontconfig`, `ProviderMacOS` or
+`ProviderWindows`. It accepts either `OutputPath` or `AppKey`, never both. With
+neither, the app key is `fontfind`. The app key must be a single directory name.
+Default destinations beneath `os.UserConfigDir()` are:
+
+| Provider | Catalog beneath the app key |
+| --- | --- |
+| Fontconfig | `fontconfig/fontlist.txt` |
+| macOS | `macos/fonts.json` |
+| Windows | `windows/fonts.json` |
+
+`OutputPath` is an explicit host file path. Relative paths are resolved from the
+working directory; parent symlinks are resolved without changing the meaning of
+symlink/`..` traversal. The returned `RefreshResult` contains `Provider`, absolute
+`Path` and `Entries`. Entries counts parsed candidate records, including
+unsupported/unverified entries and Windows family aliases, rather than distinct
+files. A valid empty catalog is a successful refresh with zero entries.
+
+The optional `CommandRunner` takes a context, program and separate arguments,
+and returns stdout or an error. Nil uses `exec.CommandContext`; it does not
+invoke a shell. The commands are:
+
+- Fontconfig: `fc-list` with the existing versioned six-column numeric format;
+  Go adds the `fontfind-fontconfig-v1` header.
+- macOS: `system_profiler -json SPFontsDataType -detailLevel full`.
+- Windows: `powershell.exe -NoProfile -NonInteractive -File <script> -OutputPath
+  <staged-output>`, using both embedded PowerShell assets in a private temporary
+  directory. JSON is read from the staged file, not stdout. No checkout is needed,
+  and the module does not request an execution-policy bypass.
+
+The default macOS/Windows runner requires the matching host platform. Fontconfig
+can run wherever `fc-list` is installed. There is no provider inference or
+exporter fallback. Missing commands, execution-policy restrictions, nonzero exits
+and cancellations are returned as errors. Process errors include bounded stderr
+and preserve their original causes. The library uses the caller's context; a
+custom runner must honor it and finish all command writes before returning.
+Custom runners also allow controlled execution on any host.
+
+Go validates generated bytes through the existing catalog reader before writing
+the destination. Refresh retains unsupported/unverified candidates; it does not
+filter them out, raise confidence or change strict acceptance. It opens no font
+files in Go. The explicitly invoked Windows exporter still performs its existing
+WPF inspection. Strict matching and targeted metadata reads remain unchanged.
+
+Exporters never receive the final catalog path. Command, validation and staging
+failures leave the previous catalog intact. Parent directories are created with
+mode 0700 as needed, and a mode-0600 file is staged in the destination directory,
+fully written, synced and closed before publication. Existing regular catalogs
+are replaced; final symlinks and other non-regular destinations are rejected.
+Publication uses `os.Rename` with its platform guarantees: atomic replacement is
+not guaranteed on non-Unix hosts. There is no delete-then-rename fallback or
+crash-durability promise. Temporary cleanup errors are reported; newly created
+parents may remain. Concurrent refreshes publish independently, with the last
+successful rename winning. Callers must not concurrently rename destination
+parents or substitute symlinks.
+
+Cancellation observed before publication prevents it; cancellation after a
+successful rename does not undo the refresh. Library errors return a zero result.
+Refresh does not invalidate cached strict locators or registries: recreate them
+to use the new catalog. `MatchCatalogs` rereads saved catalogs on each call.
+Lookup, `find`, `obtain`, `export` and `WriteWindowsExporter` never execute refresh
+implicitly. The read-only lookup IO interface keeps its existing scope, and no
+OS path is inferred for a virtual filesystem.
+
+The CLI uses this library operation directly:
+
+```sh
+/tmp/fontfind catalog refresh --provider fontconfig --app-key myapp --json
+/tmp/fontfind catalog refresh --provider macos --output saved/fonts.json
+/tmp/fontfind catalog refresh --provider windows --app-key myapp --timeout 5m
+```
+
+`--provider` is required. `--output FILE` and explicit `--app-key` are exclusive;
+without either, the app key is `fontfind`. `--timeout` must be positive and defaults
+to two minutes. Text and JSON report the provider, saved path and entry count
+(`provider`, `path`, `entries` in JSON). Exit 0 means success, including an empty
+catalog; any refresh error returns exit 2. Report failure after publication
+identifies the completed catalog and does not roll it back.
+
+Permanent controlled tests exercise all three command formats, embedded Windows
+staging and cleanup, saved catalogs consumed by matching/strict lookup, retained
+unsupported candidates, empty catalogs, cached readers, paths and symlinks,
+concurrent refreshes, command/validation/cancellation failures and injected
+create/write/short-write/sync/close/rename/cleanup failures. Tests of the default
+process runner use only the Go test binary to check argument separation, bounded
+stderr, exit errors, missing executables and cancellation. CLI tests cover flags,
+help, defaults, timeouts, JSON/text reports, exit codes, preservation of existing
+catalogs and report failures after publication. They also verify that `find`,
+`obtain` and `export` do not invoke refresh. No controlled test runs a real font
+exporter or relies on installed fonts.
+
+The refresh increment adds no dependencies and leaves the strict API and existing
+embedded exporters unchanged. Managed caching and Google access are described
+below; font preparation remains a later increment.
+
+Validated on 2026-12-05 after adding explicit refresh:
+
+```sh
+go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go build -o /tmp/fontfind-refresh-cli ./cmd/fontfind
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/fontfind-refresh-cli.exe ./cmd/fontfind
+```
+
+All passed. The suites omit only the live Google Fonts network test and include
+the existing strict regression tests. The pure-Go suite needed build-cache access
+after a sandbox denial. Windows was cross-compiled; native Windows/WPF execution
+was not performed. Refresh tests use controlled catalog bytes and command runners.
+
+### Managed caching and Google Fonts (implemented)
+
+This increment adds explicit managed storage and Google catalog matching to the
+same workflow. It does not change `fontfind.Obtain`, ordinary `Export`, the legacy
+Google locator/cache, strict lookup, installed-catalog precedence or directory IO.
+There are no new dependencies, cgo, native helpers or automatic installations.
+
+```go
+cache, err := fontfind.NewCache(fontfind.CacheOptions{Directory: "project-fonts/cache"})
+// For a local/embedded/virtual selected resource:
+cached, err := cache.Obtain(ctx, selected.Font)
+// Or cache an existing validated snapshot without rereading its source:
+cached, err = cache.Store(ctx, snapshot)
+// For a remote Google catalog selection, network permission is explicit:
+cached, err = googlefont.Obtain(ctx, selected.Font, cache, googlefont.DownloadOptions{
+    AllowDownload: true,
+})
+```
+
+`CacheOptions` accepts `Directory` (an explicit host path) or `AppKey`, exclusively.
+Without either it uses `os.UserCacheDir()/fontfind/fonts/managed-v1`; an app key
+replaces `fontfind`. Relative paths are anchored at construction, without removing
+symlink/`..` traversal. Construction performs no filesystem writes. A project
+directory uses exactly the configured root. The managed layout is separate from
+the legacy Google cache; old family/style-named files are not implicitly trusted
+or migrated.
+
+`CacheResult` contains `Font` (an immutable `*ObtainedFont`), absolute `Path` and
+`Hit`. Hit means the same content object existed, including a concurrent winner
+or bytes already cached for another origin; it does not necessarily mean no HTTP
+request occurred. `Font.Source()` describes the cache file: provider, original
+origin and match metadata are retained, with storage `managed-cache` or, for
+Google, `download-cache`. Its `Path()` is relative to the retained cache filesystem
+and `LocalPath()` identifies the explicit materialization. The original source
+and snapshot remain unchanged. No OS path is inferred from a virtual input.
+
+Objects use SHA-256 of the validated bytes and a `.sfnt` suffix. Identical bytes
+deduplicate across providers/versions while each returned resource retains its
+own provenance. Google references map the selected URL/version identity to an
+object digest; they do not contain API keys. Both are published through synced,
+closed, mode-0600 temporary files and atomic no-replace hard links. Parent
+directories are created with 0700. The destination filesystem must support hard
+links. The cache is caller-owned storage; do not concurrently rename its parents
+or substitute symlinks. No crash-durability guarantee is made.
+
+Reuse verifies object bytes against their content digest and revalidates Google
+font support. Final object/reference symlinks, conflicting data, malformed
+references and dangling references fail with `ErrInvalidCache`; they do not cause
+silent repair or a download retry. Read/write/close/cleanup errors retain their
+causes. Failed publication can leave a complete unreferenced object; partial
+objects/references are never published. Concurrent misses may download more than
+once, with identical completed results reusing the winner. Cancellation before
+publication prevents it; later failure/cancellation does not undo an object
+already stored. There is no expiry, eviction, forced refresh or garbage collection
+in this increment. A same-URL/same-version reference remains authoritative until
+the caller removes it; changed URLs or catalog versions select a new reference.
+Managed objects/downloads are limited to 64 MiB per font.
+
+`googlefont.FetchCatalog(ctx, apiKey, client)` explicitly retrieves and validates
+the Developer API JSON, without font downloads. `systemfont.RefreshCatalog` now
+accepts `ProviderGoogleFonts`, `GoogleAPIKey` and optional `HTTPClient`; it publishes
+that JSON through the existing refresh flow. Its default destination is
+`os.UserConfigDir()/appkey/google/fonts.json`. The CLI reads `GOOGLE_FONTS_API_KEY`
+only for explicit Google refresh; the library requires the key as an argument.
+Saved catalog matching and cached/downloaded font obtaining need no API key.
+Catalog responses are limited to 32 MiB. HTTP operations use the context; nil
+clients have a two-minute timeout, and injected clients support controlled tests.
+HTTP status, transport, body read, close and cancellation failures are errors,
+not empty catalogs or `NONE`. Standard HTTP URL errors omit the API-key URL.
+
+The [Google Developer API](https://developers.google.com/fonts/docs/developer_api)
+returns static TTF variants by default, including instances of variable families.
+Refresh requests neither VF nor WOFF2 capability. `regular` and `italic` mean
+weight 400; numeric variant names and their `italic` suffix supply numeric weight
+and slant. Categories `serif`, `sans-serif` and `monospace` map to those generic
+buckets. Other/missing categories leave classification unknown; configured
+`Generics` assignments can override it, including an explicit empty membership.
+The saved catalog supplies metadata without inspecting remote font files.
+
+`googlefont.ValidateCatalog` validates saved metadata and counts variants;
+`CatalogEntries` produces family-scoped entries for `matching.Match`.
+`systemfont.MatchCatalogs` accepts explicit Google `CatalogSource` values alongside
+installed catalogs, preserving configured source order and all existing ranking
+rules. Google is never an implicit fallback for the installed app-key search.
+Missing/malformed catalogs and unsupported in-scope variants (axes, web/collection
+containers, unknown variant names) remain errors even alongside a supported
+alternative. Unknown generic scope is handled conservatively when it includes
+an unsupported Google candidate. Downloaded static support is checked again by
+the existing `fontfind.Obtain` validator; failure never retries another candidate.
+
+A remote selection reports provider `google-fonts`, source `remote`, its catalog
+URL as origin, a stable filesystem-relative URL/version identity and no local
+path. Reading that resource directly returns `googlefont.ErrDownloadRequired`;
+it never initiates HTTP. `googlefont.Obtain` consults the managed reference first.
+A miss with `AllowDownload=false` returns the same sentinel. An allowed miss
+downloads only the selected variant, validates it and publishes its object and
+reference. Google font URLs are restricted to `fonts.gstatic.com/s/`, with legacy
+HTTP URLs upgraded to HTTPS. Redirects stay on the corresponding HTTPS Google
+endpoint. No arbitrary-URL fetcher or CSS/webfont fallback is introduced.
+
+The CLI flow is:
+
+```sh
+# Requires GOOGLE_FONTS_API_KEY; refreshes metadata only.
+fontfind catalog refresh --provider google --output catalogs/google.json --json
+fontfind find --catalog google:catalogs/google.json --family Roboto --weight 400 --json
+fontfind obtain --catalog google:catalogs/google.json --family Roboto --weight 400 \
+  --cache-dir project-fonts/cache --download --json
+# Later, the saved catalog and cache suffice without network permission or key.
+fontfind export --catalog google:catalogs/google.json --family Roboto --weight 400 \
+  --cache-dir project-fonts/cache --output project-fonts/Roboto.ttf
+```
+
+Repeat `--catalog` to combine Google and installed sources in priority order.
+`find` has no download/cache flags and performs neither HTTP nor cache writes.
+For `obtain`/`export`, `--cache` opts local resources into managed storage;
+`--cache-dir` and `--cache-app-key` imply it and are mutually exclusive. Cache app
+key defaults to `fontfind` independently of the catalog `--app-key`. Google
+obtaining always uses the managed cache. Only `--download` allows an HTTP cache
+miss. `--timeout` defaults to two minutes for obtaining/export and must be positive.
+Existing local obtaining without cache flags still only returns an in-memory
+snapshot; `export` keeps its no-overwrite contract.
+
+JSON adds `obtained.cached_path` and `obtained.cache_hit`; text gives the same
+information. A downloaded/reused Google `resource` now identifies the cached
+bytes, including `local_path` and download provenance. For local or virtual input,
+the original resource report remains separate from the cached copy. Confidence
+and actual attributes do not change during obtaining. Exit codes remain 0 for
+success, 1 for `NONE`, 2 for operational errors. Report errors after caching or
+export identify the completed file. Cache state is not rolled back if a later
+export or report fails.
+
+Permanent controlled tests cover local/virtual provenance, immutable snapshots,
+content reuse, source/version changes, corruption and dangling references,
+symlinks, concurrent writers/downloads, cancellation, publication/cleanup
+failures, metadata/variant/generic decoding, unsupported siblings, mixed-source
+ranking, missing keys, HTTP statuses/read/close failures, bounded responses,
+redirect policy and key-safe error reports. CLI tests exercise refresh, offline
+find, explicit download, offline cache reuse/export, local cache configuration,
+flags, no-match/error separation and report failure after caching. HTTP responses
+are injected; these tests require no Google account, live network or host fonts.
+
+Validated on 2026-12-05 after adding managed caching and Google integration:
+
+```sh
+GOOGLE_FONTS_API_KEY= go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+GOOGLE_FONTS_API_KEY= CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+CGO_ENABLED=0 go build -o /tmp/fontfind-google-cli ./cmd/fontfind
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/fontfind-google-cli.exe ./cmd/fontfind
+```
+
+All passed, including existing strict and legacy Google regression tests. The
+full suites skip only the pre-existing live Google test and clear ambient API
+credentials; controlled HTTP tests inject their own clients and keys. An earlier
+invalid-provider test used `google`, which is now supported; it has been changed
+to the still-unsupported `directory` provider. Windows was cross-compiled; native
+Windows execution was not performed. No module dependencies changed.
 
 ## References
 

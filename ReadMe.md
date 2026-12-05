@@ -93,9 +93,9 @@ reports a known absolute OS path, including a downloaded Google Fonts cache file
 Embedded and virtual resources have no local path; an unknown path does not
 prevent `ReadFontData()`. Both accessors perform no I/O.
 
-`Provenance.Provider` records discovery (`fontconfig`, `macos-catalog`, `directory`, `google-fonts`,
+`Provenance.Provider` records discovery (`fontconfig`, `macos-catalog`, `windows-catalog`, `directory`, `google-fonts`,
 `fallback` or `test`); `Source` records byte storage (`local-file`, `download-cache`,
-`embedded` or opaque `filesystem`). `Origin` is the selected provider file name
+`managed-cache`, `remote`, `embedded` or opaque `filesystem`). `Origin` is the selected provider file name
 or URL, not a confirmed OS path or a promise of an exact family/variant match.
 The pipeline and registry retain this information on cache hits.
 
@@ -147,7 +147,7 @@ go build -o /tmp/fontfind ./cmd/fontfind
 ```
 
 Repeat `--catalog FORMAT:FILE` for ordered saved sources (`fontconfig`, `macos`,
-`windows`). Without `--catalog`, the command uses the existing config locations
+`windows`, `google`). Without `--catalog`, the command uses the existing installed-catalog config locations
 under `--app-key fontfind`. Repeat preference flags in priority order; commas
 stay literal. `--descriptor FILE` reads a JSON descriptor instead:
 
@@ -165,6 +165,109 @@ Exit codes are 0 for a selection (including `LOW`), 1 for `NONE`, and 2 for erro
 JSON reports unknown actual values as `null` and omits unavailable local paths.
 Without `--json`, output is human-readable. See the
 [adapter API, descriptor schema and error policy](doc/tyse-font-discovery-and-instancing.md#saved-catalog-adapter-and-cli-implemented).
+
+### Obtaining and exporting static fonts
+
+`fontfind.Obtain(ctx, selected)` reads a `ScalableFont` through its retained
+filesystem and returns an `*ObtainedFont` snapshot. It accepts supported static
+TrueType/OpenType-CFF bytes; collections, variable fonts and malformed files
+produce errors. `Bytes()` returns a caller-owned copy, `Size()` reports its byte
+count, and `Source()` retains the original resource/provenance. Later source
+changes do not change the snapshot. Match confidence and attributes stay as
+reported by the catalog.
+
+`obtained.Export(ctx, destination)` writes the snapshot to a new local file and
+returns its absolute path. The parent must exist. Existing files and symlinks
+are never overwritten. Export publishes a completed mode-0600 file atomically
+using a hard link, so the destination filesystem must support hard links.
+
+The CLI uses the same catalog and preference flags for `obtain` and `export`:
+
+```sh
+/tmp/fontfind obtain --catalog fontconfig:/path/fontlist.txt --descriptor request.json --json
+/tmp/fontfind export --catalog fontconfig:/path/fontlist.txt --descriptor request.json \
+  --output project-fonts/selected.otf --json
+```
+
+`obtain` loads the font in memory and reports its byte count. `export` also saves
+it at `--output FILE`. JSON adds `obtained.byte_count` and `obtained.exported_path`
+for an export; source paths/provenance remain separate. Exit 0 means completion,
+1 means no match, and 2 means an error. Managed caching and explicit Google
+downloads are described below; collections/variable fonts still require preparation.
+See the
+[obtaining/export contract and controlled tests](doc/tyse-font-discovery-and-instancing.md#static-obtaining-and-exporting-implemented).
+
+### Explicit catalog refresh
+
+```sh
+/tmp/fontfind catalog refresh --provider fontconfig --app-key fontfind --json
+/tmp/fontfind catalog refresh --provider macos --output saved/fonts.json
+/tmp/fontfind catalog refresh --provider windows --app-key myapp --timeout 5m
+```
+
+The provider is required. Refresh explicitly runs `fc-list`, `system_profiler`
+or the embedded Windows PowerShell/WPF exporter, then validates the output with
+the existing reader before replacing the catalog. Parents are created as needed.
+Command, validation and staging failures leave the previous catalog intact.
+Unsupported candidates remain in the catalog for strict lookup to reject.
+Ordinary lookup, obtaining and font export never run an exporter.
+
+The library API is `systemfont.RefreshCatalog(ctx, options, runner)`. A nil runner
+uses the local OS commands; custom runners support controlled execution/tests.
+`RefreshOptions` selects a provider and either an output file or an app key;
+`RefreshResult` reports the provider, absolute saved path and reader-entry count.
+Windows needs no checkout: refresh stages the embedded exporter automatically.
+Only explicit Windows refresh requires PowerShell/WPF; the module stays pure Go.
+
+Refresh returns CLI exit 0 on success (including an empty catalog), and 2 on
+failure. `--timeout` defaults to two minutes. Cached strict locators/registries
+must be recreated after refresh; `MatchCatalogs` reloads on each call. See the
+[refresh contract](doc/tyse-font-discovery-and-instancing.md#explicit-catalog-refresh-implemented)
+for path handling, replacement guarantees and controlled tests.
+
+### Managed caching and Google Fonts
+
+```go
+cache, err := fontfind.NewCache(fontfind.CacheOptions{Directory: "project-fonts/cache"})
+cached, err := cache.Obtain(ctx, selected.Font) // local, embedded or virtual source
+// For a remote Google catalog selection:
+cached, err = googlefont.Obtain(ctx, selected.Font, cache, googlefont.DownloadOptions{
+    AllowDownload: true,
+})
+// cached.Font is a validated snapshot; cached.Path is its managed local file.
+```
+
+Use `CacheOptions{AppKey: "myapp"}` for
+`os.UserCacheDir()/myapp/fonts/managed-v1`; neither option defaults to app key
+`fontfind`. `cache.Store(ctx, snapshot)` stores an already obtained font. Objects
+are content-addressed, verified on reuse and published atomically using hard
+links. Original resources remain unchanged. Corruption is an error; no implicit
+repair, eviction or legacy-cache migration occurs.
+
+```sh
+# Requires GOOGLE_FONTS_API_KEY; fetches catalog metadata only.
+fontfind catalog refresh --provider google --output catalogs/google.json --json
+fontfind find --catalog google:catalogs/google.json --family Roboto --weight 400 --json
+fontfind obtain --catalog google:catalogs/google.json --family Roboto --weight 400 \
+  --cache-dir project-fonts/cache --download --json
+fontfind export --catalog google:catalogs/google.json --family Roboto --weight 400 \
+  --cache-dir project-fonts/cache --output project-fonts/Roboto.ttf
+```
+
+`find` reads saved Google metadata without HTTP or cache writes. Google is an
+explicit source, never an installed-font fallback. `obtain`/`export` require
+`--download` only on a Google cache miss; later hits work offline without an API
+key. They validate downloaded static fonts before publishing cache entries.
+Google resources report source `remote` before obtaining and `download-cache`
+with a confirmed local path afterward, preserving their selected URL origin.
+
+Local obtaining remains in-memory unless `--cache`, `--cache-dir` or
+`--cache-app-key` is supplied. Directory and cache app key are exclusive; the
+cache app key defaults to `fontfind` independently of the catalog app key.
+JSON adds `obtained.cached_path` and `obtained.cache_hit`; local/virtual input
+provenance remains separate from its cached copy. See the
+[managed cache and Google contract](doc/tyse-font-discovery-and-instancing.md#managed-caching-and-google-fonts-implemented)
+for limits, failures, concurrency and controlled tests.
 
 ### Resolution API (`package locate`)
 

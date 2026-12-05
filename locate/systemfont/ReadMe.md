@@ -9,6 +9,7 @@ also supports unverified directory results. Neither lookup runs an exporter.
 ## API
 
 - `MatchCatalogs(ctx, request, options, io) (matching.Result, error)` (ordered preferences)
+- `RefreshCatalog(ctx, options, runner) (RefreshResult, error)` (explicit exporter execution)
 - `FindStrict(appkey, io) locate.StrictFontLocator`
 - `FindLocalFontStrict(ctx, appkey, io, request) (fontfind.ScalableFont, error)`
 - `Find(appkey, io) locate.FontLocator` (legacy best effort)
@@ -20,6 +21,14 @@ also supports unverified directory results. Neither lookup runs an exporter.
 `AppKey` using the precedence below. Optional `Generics` maps catalog family
 names to complete generic memberships. It reloads catalogs per call, performs
 no directory fallback, and preserves resource IO/provenance.
+
+Explicit `CatalogSource` values also accept `ProviderGoogleFonts` and saved
+Google Developer API JSON, interleaved with installed catalogs in source order.
+Remote entries require no network/font IO. They retain URL/version identity,
+numeric variant metadata and catalog categories for generic matching. Google is
+never added to the default installed-catalog precedence. Obtaining remote bytes
+is a separate `googlefont.Obtain` operation; see the
+[Google/managed-cache contract](../../doc/tyse-font-discovery-and-instancing.md#managed-caching-and-google-fonts-implemented).
 
 Fontconfig and Windows trust explicit static-support metadata. macOS reads
 only matching named families or known generic members; unknown classification
@@ -71,6 +80,46 @@ unreadable, malformed or non-matching. The same rule applies to each catalog in
 the ordered search; errors and misses never switch providers.
 Strict lookup never switches to directory scanning. Export or refresh catalogs
 explicitly when installed fonts change, then create a fresh locator and registry.
+
+### Explicit refresh API and CLI
+
+```go
+saved, err := systemfont.RefreshCatalog(ctx, systemfont.RefreshOptions{
+    Provider: fontfind.ProviderFontconfig,
+    AppKey:   "myapp",
+}, nil)
+```
+
+`Provider` is required. Choose either `AppKey` or `OutputPath`; with neither,
+the app key is `fontfind`. `RefreshResult` contains `Provider`, absolute `Path`
+and the number of parsed `Entries` (including unsupported records and Windows
+aliases). `CommandRunner` can supply controlled command execution; nil uses
+`exec.CommandContext`. macOS and Windows default runners require their native
+platforms. Fontconfig can be used wherever `fc-list` is installed.
+
+For `ProviderGoogleFonts`, refresh instead calls the Developer API with
+`RefreshOptions.GoogleAPIKey` and optional `HTTPClient`; no exporter runs and no
+font bytes are downloaded. The default destination is `<appkey>/google/fonts.json`.
+The library does not read a key from the environment. The CLI's
+`catalog refresh --provider google` reads `GOOGLE_FONTS_API_KEY` explicitly for
+that action. Catalog refresh retains the same validation/publication guarantees.
+
+```sh
+fontfind catalog refresh --provider fontconfig --app-key myapp --json
+fontfind catalog refresh --provider windows --output saved/fonts.json --timeout 5m
+```
+
+Refresh validates generated output before publication, preserving unsupported
+records. The real destination is never passed to an exporter. Windows stages
+the embedded PowerShell bundle and its output privately, then reads the JSON.
+Command/validation/staging failures preserve the previous catalog. Parent
+directories are created as needed; final symlinks/non-regular files are rejected.
+Publication uses a synced, closed, same-directory file and `os.Rename`; its
+platform limitations apply, including no atomicity guarantee on non-Unix hosts.
+No delete-then-rename fallback or automatic cache invalidation is introduced.
+
+No lookup operation calls refresh. The existing readers and strict API remain
+unchanged. See the [complete refresh contract and tests](../../doc/tyse-font-discovery-and-instancing.md#explicit-catalog-refresh-implemented).
 
 ### Fontconfig export
 
@@ -165,7 +214,8 @@ It writes `%APPDATA%\myapp\windows\fonts.json`; `-OutputPath` overrides the
 destination. Run it as the user whose font registrations should be exported.
 The script loads `PresentationCore` using `Add-Type -AssemblyName`. It does not
 compile C#, use P/Invoke, install fonts or invoke a custom native helper. The Go
-module only reads the saved JSON and has no PowerShell/WPF or cgo dependency.
+lookup APIs only read the saved JSON. Only explicit Windows refresh requires
+PowerShell/WPF; the Go module has no cgo dependency.
 
 The exporter enumerates the machine/current-user `Fonts` registry keys and
 enriches each registered file with `GlyphTypeface` family names, numeric
@@ -225,9 +275,12 @@ The exporter opens registered files only during explicit export/refresh. A
 missing optional registry key is allowed, but other registry errors, unreadable
 fonts or files WPF cannot reliably name abort the refresh. This can include
 legacy formats WPF cannot load; they are not silently omitted. A successful
-refresh writes a temporary UTF-8 file and atomically publishes it. A failed
-refresh preserves the previous saved catalog. An incomplete external export or
-a record without trustworthy family association cannot certify strict success.
+standalone PowerShell export writes a temporary UTF-8 file and atomically
+publishes it; a failed export preserves the previous saved catalog. The Go
+refresh API uses this exporter only for private staging, then publishes through
+`os.Rename` with the platform limits described above. An incomplete external
+export or a record without trustworthy family association cannot certify strict
+success.
 
 Windows paths are split lexically on every host and passed to injected `IO`;
 drive-relative paths, device namespaces, alternate streams and traversal

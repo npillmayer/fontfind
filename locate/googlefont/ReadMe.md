@@ -4,7 +4,41 @@
 
 `googlefont` resolves fonts via the Google Fonts directory API and caches downloaded files locally.
 
+## Saved catalogs and managed obtaining
+
+The new workflow separates offline selection from explicit network access:
+
+- `FetchCatalog(ctx, apiKey, client)` fetches validated Developer API JSON, without font downloads.
+- `ValidateCatalog(data)` checks saved JSON and counts variant entries.
+- `CatalogEntries(ctx, data, request, generics)` supplies scoped static entries for `matching.Match`, without network IO.
+- `Obtain(ctx, selected, cache, DownloadOptions)` obtains a remote selection using `fontfind.Cache`; a miss requires `AllowDownload`.
+
+Use `systemfont.RefreshCatalog` with `ProviderGoogleFonts` to publish a fetched
+catalog, and `systemfont.MatchCatalogs` to combine it with installed catalogs.
+Google sources must be explicit. The CLI exposes them as `--catalog google:FILE`,
+`catalog refresh --provider google`, and `obtain`/`export --download`.
+Only catalog refresh requires a Google API key. The CLI reads
+`GOOGLE_FONTS_API_KEY`; the library takes it explicitly. Custom HTTP clients allow
+controlled testing; nil clients have a two-minute timeout.
+
+The default API supplies static TTF variants. Numeric variants and italic suffixes
+determine weight/slant; catalog categories or explicit generic assignments supply
+classification. Unsupported candidates in the requested family remain errors.
+Missing/other categories remain unknown. A selection has source `remote`, no local
+path and no implicit download on `ReadFontData`; it returns `ErrDownloadRequired`.
+
+Managed obtaining checks a URL/version reference first, downloads only on an
+explicitly allowed miss, validates static bytes, then publishes immutable cache
+objects and references. HTTP Google font URLs are upgraded to HTTPS on the exact
+Google font host. Cache hits verify content and font support without HTTP, with
+source `download-cache`, original URL provenance and a confirmed local path.
+Corrupt entries are errors rather than automatic repair requests. This store is
+separate from the legacy cache below. See the
+[complete contract and controlled tests](../../doc/tyse-font-discovery-and-instancing.md#managed-caching-and-google-fonts-implemented).
+
 ## API
+
+The following legacy APIs retain their existing combined discovery/download behavior.
 
 Each `Find` locator owns its directory cache, including initialization errors.
 Reuse it for repeated requests and create a new locator to retry initialization

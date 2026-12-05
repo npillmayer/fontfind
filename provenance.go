@@ -36,6 +36,8 @@ const (
 const (
 	SourceLocalFile     Source = "local-file"
 	SourceDownloadCache Source = "download-cache"
+	SourceManagedCache  Source = "managed-cache"
+	SourceRemote        Source = "remote" // catalog location; no bytes downloaded
 	SourceEmbedded      Source = "embedded"
 	SourceFilesystem    Source = "filesystem" // opaque or virtual storage
 )

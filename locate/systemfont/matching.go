@@ -9,12 +9,14 @@ import (
 	"strings"
 
 	"github.com/npillmayer/fontfind"
+	"github.com/npillmayer/fontfind/locate/googlefont"
 	"github.com/npillmayer/fontfind/matching"
 )
 
 // CatalogSource explicitly selects a saved catalog. Path is interpreted by IO;
 // font resource paths retain the meaning recorded by that catalog. Provider must
-// be ProviderFontconfig, ProviderMacOS or ProviderWindows, regardless of host OS.
+// be ProviderFontconfig, ProviderMacOS, ProviderWindows or ProviderGoogleFonts,
+// regardless of host OS. Google catalogs are explicit only, never a default fallback.
 type CatalogSource struct {
 	Provider fontfind.Provider
 	Path     string
@@ -63,7 +65,7 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 		return none, err
 	}
 	for _, source := range options.Catalogs {
-		if parser(source.Provider) == nil || strings.TrimSpace(source.Path) == "" {
+		if (parser(source.Provider) == nil && source.Provider != fontfind.ProviderGoogleFonts) || strings.TrimSpace(source.Path) == "" {
 			return none, fmt.Errorf("%w: catalog needs a supported provider and path", fontfind.ErrInvalidRequest)
 		}
 	}
@@ -71,6 +73,7 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 		host = &systemIO{}
 	}
 	var catalogs []catalog
+	var entries []matching.Entry
 	if options.AppKey != "" {
 		s := &systemService{}
 		s.load(options.AppKey, host)
@@ -82,7 +85,7 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 		}
 		catalogs = append(catalogs, s.catalog)
 	} else {
-		for _, source := range options.Catalogs {
+		for order, source := range options.Catalogs {
 			if err := ctx.Err(); err != nil {
 				return none, err
 			}
@@ -94,15 +97,26 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 			if err := errors.Join(err, ctx.Err()); err != nil {
 				return none, failure(source.Provider, "catalog", source.Path, err)
 			}
-			entries, err := parser(source.Provider)(data)
+			if source.Provider == fontfind.ProviderGoogleFonts {
+				googleEntries, err := googlefont.CatalogEntries(ctx, data, request, options.Generics)
+				if err != nil {
+					return none, failure(source.Provider, "catalog", source.Path, err)
+				}
+				for i := range googleEntries {
+					googleEntries[i].SourceOrder = order
+				}
+				entries = append(entries, googleEntries...)
+				catalogs = append(catalogs, catalog{provider: source.Provider}) // preserve configured source indexes
+				continue
+			}
+			candidates, err := parser(source.Provider)(data)
 			if err != nil {
 				return none, failure(source.Provider, "catalog", source.Path, err)
 			}
-			catalogs = append(catalogs, catalog{provider: source.Provider, entries: entries})
+			catalogs = append(catalogs, catalog{provider: source.Provider, entries: candidates})
 		}
 	}
 	metadata := &systemService{}
-	var entries []matching.Entry
 	var uncertainProblems []error
 	for order, cat := range catalogs {
 		if cat.provider == fontfind.ProviderMacOS && len(request.Families) == 0 && len(cat.entries) > 0 {
