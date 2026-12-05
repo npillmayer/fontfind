@@ -1,6 +1,6 @@
 # fontfind: Find and Obtain Fonts for TySE
 
-**Status:** Saved-catalog matching, static-font obtaining/export, explicit refresh, managed caching and Google Fonts integration implemented in Go and CLI; preparation extensions next  
+**Status:** Saved-catalog matching, obtaining/export, refresh, managed caching, Google Fonts and targeted collection/TrueType-variable preparation implemented in Go and CLI  
 **Date:** 2026-12-05
 
 ## Purpose
@@ -321,19 +321,23 @@ This does not alter existing strict rejection rules.
 Ordinary static fonts can now be loaded into a retained byte snapshot with
 `fontfind.Obtain` and exported to an explicit new file. `fontfind.Cache` stores
 validated snapshots; `googlefont.Obtain` explicitly downloads or reuses a saved
-Google selection. For a collection, establish and extract the selected face; never silently
-take face zero. For a variable font, resolve the requested coordinates and
-produce a fully static instance.
+Google selection. `InspectFont` and `Prepare` now handle one explicitly supplied
+resource. A collection requires a chosen face; zero is never assumed. Variable
+TrueType preparation resolves all coordinates and produces a static instance.
+Catalog admission remains static-only; preparation-aware catalog selection is a
+separate future extension, without changing strict rejection.
 
-Unspecified axes initially use the font-defined defaults. Keep the requested
-properties distinct from the chosen coordinates, including an explicit optical
-size when supplied. Out-of-range coordinates, clamping and substitution need
-documented policy and an explanation; the precise policy remains open.
+Unspecified axes use font-defined defaults. Requested coordinates remain distinct
+from output metadata, including explicit optical size when supplied. Unknown axes,
+non-finite and out-of-range coordinates are errors. There is no clamping or
+automatic optical-size selection.
 
-FontTools remains the proposed first optional instancing backend. Its use is
-explicitly configured; discovery and ordinary static-font use require neither
-Python nor FontTools. The module stays pure Go, without cgo or a custom native
-helper. No automatic dependency installation is introduced.
+FontTools is the optional instancing backend, using an explicitly supplied Python
+interpreter with release 4.51.0 or later. Collection extraction is implemented in
+Go. Discovery and ordinary static-font use require neither Python nor FontTools.
+The module stays pure Go, without cgo, a custom native helper or automatic
+dependency installation. No production Python script is embedded or generated;
+Go invokes FontTools' existing command-line modules directly.
 
 Validate backend support and static output with controlled fonts before claiming
 support for an input format. Instancing must produce consistent outlines,
@@ -386,7 +390,9 @@ The completed work recorded in [HANDOFFS.md](HANDOFFS.md) remains the foundation
 The supplied-entry matching operation, saved-catalog adapters and static-font
 obtaining/export are implemented, including `fontfind find`, `obtain` and `export`.
 Explicit catalog refresh, managed caching and Google Fonts integration are also
-implemented. Further catalog/cache management and font preparation remain planned.
+implemented. Targeted collection extraction and TrueType instancing are also
+implemented. Further catalog/cache management, preparation-aware selection and
+additional outline formats remain planned.
 
 ## CLI scope
 
@@ -433,10 +439,11 @@ only as needed by the working operation and its tests.
    ordinary static fonts, explicit catalog refresh, managed cache configuration
    and Google Fonts integration are implemented. Further catalog inspection and
    cache lifecycle operations can extend these APIs separately.
-5. **Add collection extraction and variable-font instancing.** Extend the
-   obtaining step with the optional backend, controlled support checks and cache
-   handling. Ordinary matching and CLI operations should continue to use the
-   same workflow.
+5. **Add targeted collection extraction and variable-font instancing (implemented).**
+   Explicit resource inspection/preparation, the optional FontTools backend,
+   controlled support checks and preparation caching are implemented. Automatic
+   catalog selection of preparable faces/designs needs its own ranking rules;
+   existing matching continues to admit supported static resources.
 
 The first deliverable is implemented: find a static font from a saved catalog using ordered
 preferences and return its resource, actual attributes, confidence and explanation
@@ -650,8 +657,9 @@ attributes, cancellation and concurrent calls. Command tests cover descriptor
 and flag equivalence, literal commas/keywords, JSON and human output, local and
 virtual provenance, empty/malformed input, help, output errors and exit codes.
 Static-font obtaining/export, explicit refresh, managed caching and Google Fonts
-integration are implemented in the increments below. Collection extraction,
-variable instancing and further catalog/cache management remain later work.
+integration and targeted preparation are implemented in the increments below.
+Preparation-aware catalog selection and further catalog/cache management remain
+later work.
 
 Validated on 2026-12-05 after connecting the catalog readers and CLI:
 
@@ -759,7 +767,7 @@ confidence and unknown attributes, human/JSON output, exit codes, no-match/read
 failures, destination protection and report failure after a completed export.
 
 Managed caches, explicit Google downloads and catalog refresh follow below.
-Collection extraction and variable-font instancing remain later increments.
+Targeted collection extraction and variable-font instancing also follow below.
 The obtaining/export increment adds no dependencies or external execution.
 
 Validated on 2026-12-05 after adding obtaining/export:
@@ -880,7 +888,7 @@ exporter or relies on installed fonts.
 
 The refresh increment adds no dependencies and leaves the strict API and existing
 embedded exporters unchanged. Managed caching and Google access are described
-below; font preparation remains a later increment.
+below, followed by targeted font preparation.
 
 Validated on 2026-12-05 after adding explicit refresh:
 
@@ -1054,6 +1062,169 @@ invalid-provider test used `google`, which is now supported; it has been changed
 to the still-unsupported `directory` provider. Windows was cross-compiled; native
 Windows execution was not performed. No module dependencies changed.
 
+### Targeted extraction and instancing (implemented)
+
+Preparation starts with an explicitly chosen `ScalableFont`, preserving its
+retained filesystem. The library adds:
+
+```go
+info, err := fontfind.InspectFont(ctx, source)
+face := 2 // chosen from info.Faces; zero also needs an explicit pointer for TTC/OTC
+prepared, err := fontfind.Prepare(ctx, source, fontfind.PrepareOptions{
+    FaceIndex: &face,
+    Axes: map[string]float64{"wght": 700, "wdth": 125},
+    FontTools: &fontfind.FontToolsBackend{Python: "/path/to/python"},
+    Cache: cache, // optional existing fontfind.Cache
+})
+data := prepared.Font.Bytes()
+path, err := prepared.Font.Export(ctx, "project-fonts/concrete.ttf")
+```
+
+`InspectFont` reads one resource and reports whether it is a collection, then
+`FaceInfo` for each face: zero-based index, font-table `Actual` attributes, outline
+kind and `Axis` records (`Tag`, `Min`, `Default`, `Max`). It performs no process
+execution, directory scan, download or cache write. It validates container/table
+bounds and axis metadata, without certifying full outline or renderer support.
+Missing attributes stay unknown; unsupported outline kinds can be reported.
+Inspection does not rewrite catalog evidence. Preparation rereads and validates
+its own snapshot, so a preceding inspection does not pin a changing file.
+
+`PrepareOptions.FaceIndex` must be explicit for a collection, even a one-face
+collection or index zero. A standalone font accepts nil or zero. Invalid indexes
+fail; there is no face-zero fallback. TTC/OTC versions 1 and 2, shared tables and
+static TrueType/CFF faces are supported. Go copies the selected face's tables,
+relocates offsets, aligns tables, rebuilds directory checksums and recalculates
+`head.checkSumAdjustment`. Invalidated collection/per-face signatures are omitted.
+It preserves selected layout/outline/metric data; it does not subset or renumber
+glyphs. Duplicate/overlapping directories, duplicate table tags, overlaps within
+a face, tables intersecting collection headers/directories and out-of-bounds
+data fail. Input/output are limited to 64 MiB, collections to 4096 faces and SFNT
+directories to 4095 tables. Tables shared across different faces remain valid.
+
+Axes are read from `fvar` in Go. Requested user-space coordinates must be finite
+and within the declared range; unknown axes are errors. Omitted axes are pinned
+to their font-defined defaults, including hidden/custom axes. Four-character
+ASCII letter/digit/underscore tags are supported. Coordinates are sorted by tag
+and retained as the complete `[]AxisCoordinate` tuple, including defaults; map
+order and negative zero do not create different cache identities. No clamping,
+automatic optical size, named-instance inference, descriptor-weight conversion,
+partial instancing or fallback coordinates are introduced. A static face rejects
+axis settings. Metadata derived from the static output can differ from the chosen
+coordinates and remains a separate `Actual` value. No name-table/style-name
+rewrite beyond FontTools' defaults is requested (`--update-name-table` is not used).
+
+Variable preparation supports ordinary TrueType `glyf`/`gvar` faces, including
+those inside collections. CFF2, VARC and variable color/bitmap formats are rejected
+before backend execution. This increment does not claim CFF2-to-CFF conversion or
+support for every variation extension accepted by future FontTools versions.
+Malformed/unsupported input and unavailable backend capabilities return errors.
+
+`FontToolsBackend` requires an explicit interpreter path/name with FontTools
+release 4.51.0 or later. Nil/empty configuration cannot start an external process.
+Static extraction never uses it. Go runs `python -m fontTools.ttx --version`, then
+`python -m fontTools.varLib.instancer` on a private standalone input file, passing
+every resolved axis as a separate scalar argument and using an explicit output
+path plus `--no-recalc-timestamp`. Pinning all axes produces a full static instance
+without relying on newer `--static` CLI support. The existing FontTools command
+updates variation-dependent outlines, metrics and layout data. No shell, native
+helper, cgo, production Python wrapper or automatic installation is involved.
+The optional `PreparationRunner` is an explicit execution capability for controlled
+tests/hosts; it must honor cancellation and finish all writes before returning.
+
+The input is read once through `ReadFontData` and copied. Hashing and processing
+use those same bytes, even if a source filesystem returns a borrowed buffer.
+Neither `Origin` nor `LocalPath` is reopened. Processes receive only private staged
+paths, never the source or final destination. Staging uses a private directory,
+bounded output reads and cleanup on both success and failure. The default runner
+preserves process/context causes and bounds captured stderr/stdout. Context is
+checked between synchronous stages and controls the subprocess. No failed or
+partial backend output is cached/exported.
+
+Output must pass the existing standalone static SFNT checks and `x/image/sfnt`
+parser, with no remaining variation tables/CFF2/VARC and unchanged glyph count
+and units per em. These checks do not independently reproduce the instancer's
+mathematics; the selected backend is trusted to implement its transformation.
+Controlled real-backend tests verify usable changed outlines, advances and GPOS
+kerning against synthetic expected instances.
+
+`PreparedFont.Font` is an immutable `*ObtainedFont` with the existing byte/export
+methods. `PreparedFont.Source` retains the original resource and metadata.
+`Font.Source()` describes concrete prepared memory (storage `prepared`) or its
+explicit managed file (`managed-cache`), retaining the original provider/origin
+but clearing strict `MatchInfo`. A prepared Google-origin resource is derived
+managed storage, not a byte-for-byte download-cache entry. `Actual`, `FaceIndex`,
+resolved `Axes` and `Backend` describe the output operation; no matching confidence
+is assigned or promoted. Virtual inputs gain no inferred OS path. Only explicit
+cache/export materialization provides a local file.
+
+Optional preparation caching reuses the existing immutable object/reference
+store. Reference keys contain the source-byte digest, face, full coordinate tuple,
+preparation-policy version and backend/version. Changed input, face, coordinates
+or backend version cannot reuse a stale transformation. Cache hits verify output
+integrity and static support. FontTools version identification still runs on a
+variable preparation hit, but instancing does not. `CacheHit` specifically means
+reuse of a preparation reference; identical newly generated output can deduplicate
+without being a preparation hit. Existing cache publication, collision, cleanup
+and corruption behavior applies. A later reference/export/report failure can
+leave a complete reusable object; it never exposes a partially written font.
+
+The CLI adds explicit targeted operations:
+
+```sh
+fontfind inspect --input selected.ttc --json
+fontfind prepare --input selected.ttc --face 1 --output concrete.otf --json
+fontfind prepare --input variable.ttf --axis wght=700 --axis wdth=125 \
+  --fonttools-python /path/to/python --cache-dir project-fonts/cache \
+  --output project-fonts/concrete.ttf --json
+```
+
+Both commands require `--input FILE`, accept a positive `--timeout` (default two
+minutes), and support human/JSON reports. `prepare` accepts repeatable, unique
+`--axis TAG=VALUE` flags, `--face`, `--fonttools-python`, optional `--cache`/
+`--cache-dir`/`--cache-app-key` and `--output FILE`. Without output/cache flags it
+returns an in-memory result report. Export keeps its existing no-overwrite
+contract. Inspection JSON reports source and faces; preparation JSON reports
+original `source`, concrete `resource`, actual attributes, face, full axes,
+backend and `obtained` byte count/cache/export locations. Unknown attributes use
+null. Neither command fabricates a confidence level or emits binary font data on
+stdout. Success exits 0; usage, source, backend and publication errors exit 2.
+Report failures identify any completed output or cache file.
+
+`find`, ordinary `obtain`/`export`, Google obtaining and all strict APIs retain
+their existing static-support contracts and never invoke preparation implicitly.
+In particular, unsupported requested-family candidates still block catalog/strict
+selection. Preparation-aware catalog discovery/ranking, remote variable download
+selection, named-instance choice and additional outline backends remain future
+work; explicit caller-selected resources can already be prepared and loaded.
+
+Permanent offline tests use original synthetic fonts with changing outlines,
+advances and kerning, a shared-table collection with distinct faces, a variable
+collection face and the repository's existing CFF fixture. They cover face
+selection, TTC versions/signatures/checksums, static usability, complete default
+tuples, invalid coordinates/containers, unsupported formats, original versus
+prepared provenance, borrowed-buffer mutation, cache identity/corruption,
+concurrent preparation, process errors/cancellation/stderr limits, staging cleanup,
+CLI JSON/text/flags, destination protection and report errors after publication.
+Ordinary tests never auto-detect or execute Python. The generator is explicit and
+uses no installed fonts/network. The opt-in `TestFontToolsIntegration` uses
+`FONTFIND_TEST_FONTTOOLS_PYTHON` and synthetic inputs only.
+
+Validated on 2026-12-05:
+
+```sh
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+FONTFIND_TEST_FONTTOOLS_PYTHON=/path/to/python GOOGLE_FONTS_API_KEY= go test -race . -run '^TestFontToolsIntegration$' -count=1 -timeout=90s
+CGO_ENABLED=0 go build -o /tmp/fontfind-prepare-cli ./cmd/fontfind
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/fontfind-prepare-cli.exe ./cmd/fontfind
+```
+
+All passed. The opt-in integration was run with the already installed FontTools
+4.51.0 interpreter, without installing anything. Full offline suites skip the
+pre-existing live Google test and leave external-backend testing opted out; they
+include all strict and legacy regressions. Windows was cross-compiled, not run
+natively. No Go module dependencies changed.
+
 ## References
 
 - [fontfind mission and existing APIs](../ReadMe.md)
@@ -1062,3 +1233,4 @@ Windows execution was not performed. No module dependencies changed.
 - [TySE font-loading design](../../tyse/doc/DESIGN.md)
 - [urfave/cli/v3 package documentation](https://pkg.go.dev/github.com/urfave/cli/v3)
 - [FontTools instancer documentation](https://fonttools.readthedocs.io/en/latest/varLib/instancer.html)
+- [OpenType SFNT and collection structure](https://learn.microsoft.com/en-us/typography/opentype/spec/otff)

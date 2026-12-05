@@ -37,7 +37,8 @@ const (
 	SourceLocalFile     Source = "local-file"
 	SourceDownloadCache Source = "download-cache"
 	SourceManagedCache  Source = "managed-cache"
-	SourceRemote        Source = "remote" // catalog location; no bytes downloaded
+	SourceRemote        Source = "remote"   // catalog location; no bytes downloaded
+	SourcePrepared      Source = "prepared" // concrete bytes extracted/instanced from Origin
 	SourceEmbedded      Source = "embedded"
 	SourceFilesystem    Source = "filesystem" // opaque or virtual storage
 )

@@ -37,7 +37,11 @@ func runWithRefreshRunner(ctx context.Context, args []string, out, errOut io.Wri
 }
 
 func runWithServices(ctx context.Context, args []string, out, errOut io.Writer, host systemfont.IO, runner systemfont.CommandRunner, client *http.Client) int {
-	err := command(out, errOut, host, runner, client).Run(ctx, args)
+	return runWithPreparation(ctx, args, out, errOut, host, runner, client, nil)
+}
+
+func runWithPreparation(ctx context.Context, args []string, out, errOut io.Writer, host systemfont.IO, runner systemfont.CommandRunner, client *http.Client, preparation fontfind.PreparationRunner) int {
+	err := command(out, errOut, host, runner, client, preparation).Run(ctx, args)
 	if errors.Is(err, errNoMatch) {
 		return 1
 	}
@@ -48,7 +52,7 @@ func runWithServices(ctx context.Context, args []string, out, errOut io.Writer, 
 	return 0
 }
 
-func command(out, errOut io.Writer, host systemfont.IO, runner systemfont.CommandRunner, client *http.Client) *cli.Command {
+func command(out, errOut io.Writer, host systemfont.IO, runner systemfont.CommandRunner, client *http.Client, preparation fontfind.PreparationRunner) *cli.Command {
 	return &cli.Command{
 		Name: "fontfind", Usage: "Find, obtain and export fonts; manage saved catalogs", Writer: out, ErrWriter: errOut,
 		DisableSliceFlagSeparator: true,
@@ -60,7 +64,7 @@ func command(out, errOut io.Writer, host systemfont.IO, runner systemfont.Comman
 			}
 			return cli.ShowRootCommandHelp(c)
 		},
-		Commands: []*cli.Command{fontCommand("find", out, host, client), fontCommand("obtain", out, host, client), fontCommand("export", out, host, client), catalogCommand(out, runner, client)},
+		Commands: []*cli.Command{fontCommand("find", out, host, client), fontCommand("obtain", out, host, client), fontCommand("export", out, host, client), catalogCommand(out, runner, client), preparationCommand("inspect", out, preparation), preparationCommand("prepare", out, preparation)},
 	}
 }
 

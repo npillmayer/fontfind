@@ -109,8 +109,9 @@ func (c *Cache) Store(ctx context.Context, font *ObtainedFont) (CacheResult, err
 	}
 	source := font.source
 	provenance, match := source.Provenance(), source.Match()
+	prepared := provenance.Source == SourcePrepared
 	provenance.Source = SourceManagedCache
-	if provenance.Provider == ProviderGoogleFonts {
+	if provenance.Provider == ProviderGoogleFonts && !prepared {
 		provenance.Source = SourceDownloadCache
 	}
 	source.SetFSWithProvenance(LocalDirFS(filepath.Dir(path)), filepath.Base(path), provenance)

@@ -95,7 +95,7 @@ prevent `ReadFontData()`. Both accessors perform no I/O.
 
 `Provenance.Provider` records discovery (`fontconfig`, `macos-catalog`, `windows-catalog`, `directory`, `google-fonts`,
 `fallback` or `test`); `Source` records byte storage (`local-file`, `download-cache`,
-`managed-cache`, `remote`, `embedded` or opaque `filesystem`). `Origin` is the selected provider file name
+`managed-cache`, `remote`, `prepared`, `embedded` or opaque `filesystem`). `Origin` is the selected provider file name
 or URL, not a confirmed OS path or a promise of an exact family/variant match.
 The pipeline and registry retain this information on cache hits.
 
@@ -268,6 +268,42 @@ JSON adds `obtained.cached_path` and `obtained.cache_hit`; local/virtual input
 provenance remains separate from its cached copy. See the
 [managed cache and Google contract](doc/tyse-font-discovery-and-instancing.md#managed-caching-and-google-fonts-implemented)
 for limits, failures, concurrency and controlled tests.
+
+### Explicit collection extraction and variable instancing
+
+```go
+info, err := fontfind.InspectFont(ctx, source)
+face := 2 // chosen from info.Faces; required for a collection, including face zero
+prepared, err := fontfind.Prepare(ctx, source, fontfind.PrepareOptions{
+    FaceIndex: &face,
+    Axes: map[string]float64{"wght": 700, "wdth": 125},
+    FontTools: &fontfind.FontToolsBackend{Python: "/path/to/python"},
+    Cache: cache, // optional
+})
+path, err := prepared.Font.Export(ctx, "project-fonts/concrete.ttf")
+```
+
+Inspection reads one explicit resource without helpers. Static TrueType/CFF
+collection extraction is pure Go. Variable TrueType instancing uses an explicitly
+configured interpreter with FontTools 4.51.0 or later; nothing is installed
+automatically. Every omitted axis is pinned to its font-defined default. Unknown,
+non-finite and out-of-range coordinates are errors. CFF2, VARC and variable color/
+bitmap fonts remain unsupported. Output is validated as a standalone static font.
+
+```sh
+fontfind inspect --input selected.ttc --json
+fontfind prepare --input selected.ttc --face 1 --output concrete.otf --json
+fontfind prepare --input variable.ttf --axis wght=700 --axis wdth=125 \
+  --fonttools-python /path/to/python --cache-dir project-fonts/cache \
+  --output project-fonts/concrete.ttf --json
+```
+
+`PreparedFont` retains the original source separately from the concrete output,
+actual metadata, face, full axis tuple and backend version. Preparation-cache keys
+include source bytes, face, coordinates and backend version. No strict match
+metadata or confidence is invented. Existing catalog matching/strict APIs remain
+static-only; they never invoke preparation implicitly. See the
+[preparation contract and controlled tests](doc/tyse-font-discovery-and-instancing.md#targeted-extraction-and-instancing-implemented).
 
 ### Resolution API (`package locate`)
 

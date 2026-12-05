@@ -20,8 +20,9 @@ differently–actually more or less in an opposite manner.
 
 # Status
 
-Does not yet contain methods for font collections (*.ttc), e.g.,
-/System/Library/Fonts/Helvetica.ttc on Mac OS.
+InspectFont and Prepare support explicit collection-face extraction and optional
+TrueType variable-font instancing. Ordinary Obtain and strict catalog lookup
+continue requiring supported standalone static fonts.
 
 # Links
 

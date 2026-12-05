@@ -12,7 +12,7 @@ import (
 )
 
 // ObtainedFont retains the bytes of one ordinary static SFNT font. Use Obtain
-// to construct it. Its byte snapshot is independent of later source changes;
+// or Prepare to construct it. Its byte snapshot is independent of later source changes;
 // Source describes the original resource, not immutable source storage.
 // Methods may be called concurrently. Copying an ObtainedFont shares only its
 // immutable snapshot; Bytes returns a separate copy for the caller to own.
@@ -61,8 +61,10 @@ func Obtain(ctx context.Context, source ScalableFont) (*ObtainedFont, error) {
 	return &ObtainedFont{source: source, data: data}, nil
 }
 
-// Source returns a copy of the original resource and provenance. Reading that
-// resource again can observe changed source bytes. Use Bytes for the snapshot.
+// Source returns the resource associated with the snapshot. For ordinary Obtain
+// this is the original resource; Prepare and Cache.Store bind their concrete
+// output instead. Reading a file-backed resource again can observe changed bytes.
+// Use Bytes for the retained snapshot.
 func (f *ObtainedFont) Source() ScalableFont {
 	if f == nil {
 		return ScalableFont{}
