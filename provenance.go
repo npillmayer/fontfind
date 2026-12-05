@@ -13,6 +13,7 @@ type Provider string
 const (
 	ProviderFontconfig  Provider = "fontconfig"
 	ProviderMacOS       Provider = "macos-catalog"
+	ProviderWindows     Provider = "windows-catalog"
 	ProviderDirectory   Provider = "directory"
 	ProviderGoogleFonts Provider = "google-fonts"
 	ProviderFallback    Provider = "fallback"
@@ -22,6 +23,15 @@ const (
 // Source identifies the storage supplying a resource's bytes. A download cache
 // may be local or virtual; LocalPath reports whether its backing path is known.
 type Source string
+
+// RegistrationScope records Windows registry membership, not byte storage.
+// A file registered in both hives carries both bits. Zero means unspecified.
+type RegistrationScope uint8
+
+const (
+	ScopeSystem RegistrationScope = 1 << iota
+	ScopeUser
+)
 
 const (
 	SourceLocalFile     Source = "local-file"
@@ -37,6 +47,7 @@ type Provenance struct {
 	Provider Provider
 	Source   Source
 	Origin   string
+	Scope    RegistrationScope
 }
 
 // Provenance returns a copy of the resource's origin information without I/O.

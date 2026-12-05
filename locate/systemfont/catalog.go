@@ -17,6 +17,7 @@ type candidate struct {
 	attributes  fontfind.Attributes
 	legacyStyle string
 	problem     error
+	scope       fontfind.RegistrationScope
 }
 
 type catalog struct {
@@ -48,7 +49,7 @@ func readFile(fsys fs.FS, name string, host IO) ([]byte, error) {
 }
 
 // A present fontconfig catalog is authoritative. Only absence permits trying
-// macOS; read/parse errors and misses never silently change providers.
+// macOS, then Windows; read/parse errors and misses never change providers.
 func (s *systemService) load(appkey string, host IO) {
 	s.loadOnce.Do(func() {
 		if appkey == "" {
@@ -69,6 +70,7 @@ func (s *systemService) load(appkey string, host IO) {
 		}{
 			{fontfind.ProviderFontconfig, "fontconfig/fontlist.txt", parseFontconfig},
 			{fontfind.ProviderMacOS, "macos/fonts.json", parseMacOS},
+			{fontfind.ProviderWindows, "windows/fonts.json", parseWindowsCatalog},
 		} {
 			data, err := readFile(fsys, source.file, host)
 			if errors.Is(err, fs.ErrNotExist) {

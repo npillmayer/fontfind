@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -25,9 +25,17 @@ func failed(r fontfind.Request, err error) (fontfind.ScalableFont, error) {
 }
 
 func resource(host IO, c candidate, provider fontfind.Provider) fontfind.ScalableFont {
-	fsys, name, _ := wrapDirFS(host, c.path)
-	f := fontfind.ScalableFont{Name: filepath.Base(c.path), Style: fontfind.UnknownStyle, Weight: fontfind.UnknownWeight}
-	f.SetFSWithProvenance(fsys, name, fontfind.Provenance{Provider: provider, Origin: c.path})
+	var fsys fs.FS
+	var name string
+	if provider == fontfind.ProviderWindows {
+		// Windows catalog paths keep their meaning on non-Windows fixture hosts.
+		dir, base, _ := splitWindowsPath(c.path)
+		fsys, name = host.DirFS(dir), base
+	} else {
+		fsys, name, _ = wrapDirFS(host, c.path)
+	}
+	f := fontfind.ScalableFont{Name: name, Style: fontfind.UnknownStyle, Weight: fontfind.UnknownWeight}
+	f.SetFSWithProvenance(fsys, name, fontfind.Provenance{Provider: provider, Origin: c.path, Scope: c.scope})
 	return f
 }
 
@@ -67,6 +75,8 @@ func (s *systemService) selectCatalog(ctx context.Context, host IO, r fontfind.R
 	evidence := fontfind.EvidenceFontconfig
 	if provider == fontfind.ProviderMacOS {
 		evidence = fontfind.EvidenceMacOS
+	} else if provider == fontfind.ProviderWindows {
+		evidence = fontfind.EvidenceWindows
 	}
 	matches := func(family string) bool { return fontfind.SameFamily(family, r.Family) }
 	if !strict && provider == fontfind.ProviderFontconfig {

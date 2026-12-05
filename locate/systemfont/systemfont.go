@@ -28,7 +28,7 @@ var USE_SYSTEM_IO IO = nil
 //
 // appkey identifies the caller's config area for saved catalog lookup.
 // io supplies the catalog and selected-font filesystems and may be nil.
-// When both catalogs are absent, directory enumeration uses the host filesystem
+// When all saved catalogs are absent, directory enumeration uses the host filesystem
 // through go-findfont. Directory results have unverified, unknown attributes.
 // Each locator initializes its own font list once. Create a new locator to
 // reload it. Custom IO must support concurrent calls if the locator is shared.
@@ -47,7 +47,7 @@ func Find(appkey string, io IO) locate.FontLocator {
 
 // FindStrict resolves literal families and exact numeric weight/slant from saved
 // catalogs only. It never invokes directory scanning or a catalog exporter.
-// A present fontconfig catalog takes precedence over the saved macOS catalog.
+// Catalog precedence is fontconfig, macOS, then Windows; only absence tries the next.
 // Initialization and targeted macOS metadata are cached per locator. Cancellation
 // is checked between synchronous I/O operations; it does not interrupt an OS read.
 func FindStrict(appkey string, host IO) locate.StrictFontLocator {
@@ -95,8 +95,8 @@ func (s *systemIO) ReadAll(r io.Reader) ([]byte, error) {
 // If present and configured, FindLocalFont uses the fontconfig
 // system (https://www.freedesktop.org/wiki/Software/fontconfig/).
 //
-// If the fontconfig catalog is absent, it tries the saved macOS catalog. Only
-// when both catalogs are absent does it scan host font folders (OS dependent).
+// If the fontconfig catalog is absent, it tries the saved macOS then Windows
+// catalogs. Only when all are absent does it scan host font folders (OS dependent).
 // Use FindLocalFontStrict for verified exact matching without directory fallback.
 // Each call loads its own font list; reuse Find's locator to cache initialization.
 // io supplies the catalog and selected-font filesystems; nil uses system I/O.

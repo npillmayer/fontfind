@@ -52,6 +52,7 @@ type MetadataEvidence string
 const (
 	EvidenceFontconfig MetadataEvidence = "fontconfig-catalog"
 	EvidenceMacOS      MetadataEvidence = "macos-catalog-and-font"
+	EvidenceWindows    MetadataEvidence = "windows-wpf-catalog"
 )
 
 // MatchInfo separates the request from selected attributes. Catalog evidence
@@ -73,7 +74,7 @@ func (f *ScalableFont) SetMatch(info MatchInfo) { f.match = info }
 // IsExact checks both verification and the selected attributes, not just a label.
 func (m MatchInfo) IsExact(r Request) bool {
 	return r.Validate() == nil && m.Quality == MatchExact &&
-		(m.Evidence == EvidenceFontconfig || m.Evidence == EvidenceMacOS) &&
+		(m.Evidence == EvidenceFontconfig || m.Evidence == EvidenceMacOS || m.Evidence == EvidenceWindows) &&
 		SameFamily(m.Actual.Family, r.Family) && m.Actual.Weight == r.Weight && m.Actual.Slant == r.Slant
 }
 

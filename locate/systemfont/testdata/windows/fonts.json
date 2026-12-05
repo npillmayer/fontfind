@@ -1,0 +1,51 @@
+{
+  "Version": 1,
+  "Complete": true,
+  "Fonts": [
+    {
+      "Name": "Misleading Bold (TrueType)",
+      "RegistryValue": "Go-Regular.ttf",
+      "File": "C:\\Fixture Fonts\\Go-Regular.ttf",
+      "Scope": "System",
+      "FamilyNames": [{"Language": "en-US", "Name": "Go"}],
+      "Weight": 400,
+      "Slant": "upright",
+      "Status": "supported",
+      "Reason": "",
+      "Format": "sfnt",
+      "FaceIndex": 0,
+      "FaceCount": 1,
+      "Variable": false
+    },
+    {
+      "Name": "Go Bold (TrueType)",
+      "RegistryValue": "C:\\Fixture Fonts\\Go-Bold.ttf",
+      "File": "C:\\Fixture Fonts\\Go-Bold.ttf",
+      "Scope": "User",
+      "FamilyNames": [{"Language": "en-US", "Name": "Go"}],
+      "Weight": 700,
+      "Slant": "upright",
+      "Status": "supported",
+      "Reason": "",
+      "Format": "sfnt",
+      "FaceIndex": 0,
+      "FaceCount": 1,
+      "Variable": false
+    },
+    {
+      "Name": "Go Italic (TrueType)",
+      "RegistryValue": "Go-Italic.ttf",
+      "File": "\\\\fixture-server\\fonts\\Go-Italic.ttf",
+      "Scope": "System",
+      "FamilyNames": [{"Language": "en-US", "Name": "Go"}],
+      "Weight": 400,
+      "Slant": "italic",
+      "Status": "supported",
+      "Reason": "",
+      "Format": "sfnt",
+      "FaceIndex": 0,
+      "FaceCount": 1,
+      "Variable": false
+    }
+  ]
+}

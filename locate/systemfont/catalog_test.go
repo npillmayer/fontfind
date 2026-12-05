@@ -79,6 +79,8 @@ func newCatalogIO(provider fontfind.Provider, data []byte) *catalogIO {
 	name := "fontconfig/fontlist.txt"
 	if provider == fontfind.ProviderMacOS {
 		name = "macos/fonts.json"
+	} else if provider == fontfind.ProviderWindows {
+		name = "windows/fonts.json"
 	}
 	return &catalogIO{config: track(fstest.MapFS{name: &fstest.MapFile{Data: data}}), dirs: map[string]*trackedFS{}}
 }

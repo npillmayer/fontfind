@@ -1,6 +1,6 @@
 # Sibling-module handoffs
 
-Status: 2026-12-04. The single-document milestone builds and runs against the
+Status: 2026-12-05. The single-document milestone builds and runs against the
 current sibling checkouts without changing them. These notes describe follow-up
 contracts and limits; they are not external issue submissions.
 
@@ -23,6 +23,10 @@ Owner: `fontfind`. Status: implemented on 2026-12-04, including saved fontconfig
 and macOS catalogs, targeted macOS file metadata, strict cache acceptance and
 controlled tests. TySE still owns adopting the API before enabling its installed-
 font discovery feature. The full offline suite passes with the race detector.
+The Windows catalog reader, embedded PowerShell/WPF exporter, extraction API and
+controlled tests were added on 2026-12-05. Portable Go tests pass; actual
+Windows/WPF execution remains unvalidated in this macOS workspace. See the
+extension's validation record below.
 
 The adopted [TySE discovery design](DESIGN.md#integrated-font-discovery) needs a
 concrete family/weight/slant selection before layout. A successful lookup must
@@ -33,8 +37,8 @@ catalog is a trusted source of family, numeric weight and slant. On macOS, a sav
 `system_profiler` JSON catalog supplies family and file locations; numeric weight
 and slant are read only from the requested family's candidate files. Directory
 scanning remains a best-effort filename lookup with unverified results; it does
-not supply strict matches. This increment does not require opening every
-discovered font to build a metadata index, adding a directory catalog cache,
+not supply strict matches. The implemented fontconfig/macOS routes do not require
+opening every discovered font to build a metadata index, adding a directory catalog cache,
 or reparsing fonts to corroborate complete fontconfig metadata. The macOS route
 uses the built-in catalog exporter and Go file readers, without cgo or a custom
 native helper.
@@ -69,6 +73,10 @@ Implemented API and policy:
   non-matching one, remains authoritative. Neither route invokes an exporter.
   Export/refresh commands and format details are in the
   [systemfont guide](../locate/systemfont/ReadMe.md#saved-catalogs-and-precedence).
+- Only absence of both preceding files permits trying
+  `<UserConfigDir>/<appkey>/windows/fonts.json`, a Version 1 PowerShell/WPF export.
+  Complete explicit family/weight/slant and support evidence is trusted without
+  reading font metadata during lookup. No exporter is invoked by Go.
 - The macOS reader requires explicit enabled/valid file and face records. It
   filters literal family first and reads only those candidates' SFNT/OS/2 weight
   and version-aware selection flags through their retained injected filesystem.
@@ -221,21 +229,254 @@ Acceptance fixtures, owned and tested in fontfind:
 
 TySE owns CSS-to-descriptor conversion, strict acceptance policy, job-local
 registry construction, diagnostics and resource retention. For this increment,
-it will accept exact matches from either complete trusted fontconfig metadata
-or the saved macOS catalog plus targeted font-file metadata. It will reject
+it can accept exact matches from complete trusted fontconfig or Windows/WPF
+metadata, or the saved macOS catalog plus targeted font-file metadata. It will reject
 unverified directory results and non-nil resolution errors even when bytes are
 available. Generic matching fixes stay in fontfind.
 Existing cancellation limitations of synchronous legacy I/O remain explicit;
 full interruptibility is not a requirement of this handoff.
 
+### Windows catalog extension (implemented; Windows runtime validation pending)
+
+Implemented on 2026-12-05 in
+[windows_catalog.go](../locate/systemfont/windows_catalog.go),
+[WindowsFontCatalog.psm1](../scripts/WindowsFontCatalog.psm1) and
+[export-windows-fonts.ps1](../scripts/export-windows-fonts.ps1).
+The [systemfont guide](../locate/systemfont/ReadMe.md#windows-export) documents
+the exact Version 1 schema, export command, precedence, failure behavior and
+opt-in Windows test command.
+
+Implementation decisions:
+
+- [windows_exporter.go](../windows_exporter.go) embeds both maintained production
+  files directly with `go:embed`. `fontfind.WriteWindowsExporter(dir) (string,
+  error)` writes `export-windows-fonts.ps1` and `WindowsFontCatalog.psm1` side by
+  side, returning the entry-point script's absolute path. Applications need no
+  source checkout to distribute the exporter. Extraction works on any supported
+  Go host and never executes PowerShell/WPF or reads/refreshes a catalog.
+  The directory must be nonempty; relative paths and missing directories are
+  supported. Existing target entries, including symlinks and identical copies,
+  fail with `fs.ErrExist` and are never overwritten. Files created by a failed
+  call are removed, with cleanup errors retained; created directories may
+  remain. Unrelated files are preserved. Callers must not concurrently modify
+  the destination and should use a fresh directory for a new bundle version.
+  Execution remains a separate explicit application/user action. The test
+  harness is not part of the embedded production bundle.
+- The JSON envelope has `Version: 1`, `Complete: true` and a `Fonts` array.
+  Each record retains `Name`, `RegistryValue`, absolute `File`, `Scope`,
+  localized `FamilyNames`, numeric `Weight`, explicit `Slant`, `Status`, `Reason`,
+  `Format`, `FaceIndex`, `FaceCount` and `Variable`. The Go reader accepts an
+  optional UTF-8 BOM; missing support facts do not become zero/false defaults.
+- All WPF family names are literal aliases under the existing normalization
+  rules. `Actual.Family` reports the matched catalog alias; there is no guessed
+  primary name or registry-style parsing. Scope does not rank candidates.
+  `ProviderWindows`/`EvidenceWindows` identify the catalog. `Provenance().Scope`
+  holds `ScopeSystem`, `ScopeUser` or both when one file has both registrations.
+- Export-time SFNT/TTC header and table checks establish face counts/indexes,
+  container format and `fvar` presence. WPF supplies metadata for each face of a
+  collection using indexed file URIs; all such records remain unsupported.
+  Go trusts the saved support evidence, just as it trusts fontconfig metadata.
+  No new lookup-time byte parsing or unrelated-family reads were introduced.
+- Basenames resolve beneath the Windows Fonts special folder or the current
+  user's LocalApplicationData/Microsoft/Windows/Fonts directory according to
+  registration scope. Absolute paths are retained as absolute locations. The
+  reader splits Windows drive/UNC paths lexically on any host for injected IO;
+  device namespaces, drive-relative paths and traversal components are excluded.
+- Missing optional registry keys are skipped. Other registry errors, unreadable
+  files or files WPF cannot reliably name abort the refresh with diagnostics;
+  this can include legacy formats. No partial catalog replaces the old one.
+  Successful exports publish a temporary BOM-free UTF-8 file atomically.
+
+The following contract is implemented; platform execution coverage is recorded
+separately rather than implied by the portable Go results.
+
+Use an explicitly run PowerShell exporter to enrich the Windows font registry
+inventory with WPF metadata and save a JSON catalog. The module remains pure Go:
+no cgo dependency, custom native executable, inline C#/P/Invoke compilation or
+non-Go library maintained by this module. The `.ps1` exporter loads the installed
+`PresentationCore` assembly with `Add-Type -AssemblyName` and calls its existing
+font APIs. This form of `Add-Type` loads an assembly rather than compiling custom
+source. Target Windows PowerShell with the installed .NET/WPF runtime; document
+the tested shell/runtime versions and report an unavailable assembly explicitly.
+See [Add-Type](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/add-type?view=powershell-5.1)
+and [GlyphTypeface](https://learn.microsoft.com/en-us/dotnet/api/system.windows.media.glyphtypeface?view=windowsdesktop-9.0).
+
+Exporter and catalog contract:
+
+1. Enumerate the `Fonts` registry keys beneath
+   `HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion` and
+   `HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion`. Preserve each entry's
+   original label/value and `System`/`User` registration scope. Resolve registered
+   filenames to absolute file locations using documented Windows rules; preserve
+   already absolute paths and never interpret unresolved names relative to the
+   exporter's working directory. Scope is registration metadata, not proof of
+   the filesystem that will later supply bytes. No recursive directory scan is
+   required. An absent optional key may be skipped; other registry failures must
+   not silently produce a seemingly complete catalog.
+2. Obtain metadata for individual registry-listed files through WPF, retaining
+   distinct files and registrations. For supported standalone faces,
+   `GlyphTypeface(Uri)` supplies physical-font family names, `FontUri`, numeric
+   `Weight.ToOpenTypeWeight()` and `Style`; map normal/italic/oblique explicitly to
+   upright/italic/oblique. This constructor does not request style simulations.
+   Never derive family or numeric weight from labels such as
+   `Arial Bold (TrueType)`. Preserve localized family names and define a stable
+   primary-name/alias policy, independent of dictionary or registry order.
+   Numeric weight stays authoritative; derive display labels in Go. See the
+   [file constructor](https://learn.microsoft.com/en-us/dotnet/api/system.windows.media.glyphtypeface.-ctor?view=windowsdesktop-9.0)
+   and [numeric weight conversion](https://source.dot.net/PresentationCore/System/Windows/FontWeight.cs.html).
+3. Keep discovery driven by the registry inventory rather than replacing it with
+   WPF's general system-family enumeration: that enumeration can select one
+   duplicate version before fontfind applies its ambiguity policy. Enrich files
+   individually and retain diagnostic records for failed/unsupported candidates.
+   The exporter may open registered font files during explicit export/refresh;
+   ordinary Go lookup does not repeat this inventory-wide work. See the
+   [WPF enumeration policy](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/advanced/how-to-enumerate-system-fonts).
+4. Define a versioned JSON schema containing file identity, registration scope,
+   family names, numeric weight, explicit slant and metadata/support status with
+   failure reasons. Registry-only `Name`/`File`/`Scope` records cannot establish
+   strict matches. Missing metadata or support flags remain unknown. WPF's basic
+   properties alone must not be interpreted as proof that a font is standalone,
+   non-variable and fully supported. Establish how collections, variable fonts,
+   face indexes and unsupported containers are detected before enabling strict
+   acceptance; do not default unknown support to success. Any necessary Go-side
+   checks must use requested-family files through retained injected IO.
+5. Preserve strict rejection: an unsupported requested-family candidate blocks
+   strict selection even alongside an otherwise exact standalone candidate.
+   Unreadable or unresolved candidates must not be dropped to assert uniqueness.
+   Preserve known family associations for rejected records; if a failure prevents
+   reliable family association, mark the export incomplete rather than treating
+   the omitted font as absent. An incomplete export cannot certify strict success.
+   TTC/OTC and multiple-face loading remain out of scope; never select the first
+   face implicitly. Existing best-effort handling of unsupported alternatives
+   does not weaken strict selection or erase failures when resolution fails.
+6. Write stable UTF-8 JSON with an array for zero, one or multiple records. Account
+   for Windows PowerShell 5.1's UTF-8 BOM behavior: specify BOM-free output and
+   let the reader accept an optional leading UTF-8 BOM. Preserve Unicode
+   names and escaped Windows paths. Publish a completed export only after its
+   declared completeness checks pass; a failed refresh must not replace a usable
+   saved catalog with a partial one. Document export/refresh commands and failure
+   behavior. See [PowerShell encoding](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding?view=powershell-5.1).
+
+Go integration contract:
+
+- Store the export at `<UserConfigDir>/<appkey>/windows/fonts.json`. Extend the
+  existing ordered catalog search by trying Windows after fontconfig and macOS,
+  only when their catalog files are absent. A present authoritative catalog,
+  including an empty, malformed, incomplete or non-matching one, must not trigger
+  a different provider or directory fallback to satisfy strict lookup. Document
+  and test this precedence explicitly; saved-catalog parsing remains testable
+  independently of the host OS.
+- Trust complete supported catalog metadata for exact family/weight/slant
+  matching under the existing normalization and ambiguity rules. Add distinct
+  Windows catalog provider/evidence identifiers and retain them through strict
+  cache hits. Do not select a preferred version or system/user registration to
+  hide equally eligible distinct files. Neither scope nor display names override
+  numeric weight or slant. Catalogs remain snapshots, not freshness guarantees.
+- Apply FONTFIND-02 and FONTFIND-03 unchanged: catalog and selected-font access
+  use injected IO, `ReadFontData()` uses the retained filesystem, `Path()` stays
+  filesystem-relative, and `LocalPath()` exists only for explicitly known local
+  backing. A Windows catalog path is an origin label when routed to virtual IO.
+  Any targeted format checks must use the same source; no host-byte fallback.
+- Export is a separate user action. Lookup must not invoke PowerShell/WPF,
+  refresh catalogs implicitly, scan unrelated font files for metadata or expand
+  directory enumeration beyond the existing host-based unverified fallback.
+
+Controlled acceptance tests implemented:
+
+- Materialize the embedded bundle into temporary directories and compare both
+  files byte for byte with their maintained sources. Use a relative nested path
+  containing spaces, an unrelated working directory and an empty PATH; assert
+  the absolute entry-point path and exactly two regular, non-executable files
+  (Unix permission checks only on Unix). Repeated extraction must fail without
+  changing either file. Cover existing files, directories and symlinks at either
+  target, preservation of unrelated content, cleanup after the second target
+  collides, and empty/non-directory destination errors. No shell is executed.
+- Portable Go fixtures with saved Windows catalogs cover upright, italic and
+  oblique faces at weights 400/600/700, a misleading `Bold` label at weight 600,
+  literal punctuation, Unicode/localized family names and the documented alias
+  policy. Assert exact selected bytes/metadata; missing families or variants
+  fail strict lookup without approximation or directory rescue.
+- Reorder system/user entries and duplicate records. Identical records for one
+  resource collapse; conflicting metadata or equally eligible distinct files
+  remain ambiguous. Scope, version labels and export order cannot choose a winner.
+- Mix an exact standalone face with a requested-family TTC/OTC, multiple-face,
+  variable, nonzero-index or otherwise unsupported candidate. Strict lookup must
+  retain `ErrUnsupported`; missing support evidence remains unverified. Cover
+  unreadable candidates and incomplete exports without false uniqueness. Verify
+  best-effort eligibility separately, retaining unsupported-only/ambiguity errors.
+- Exercise catalog precedence, absent/empty/malformed catalogs, unknown schema
+  versions, missing fields, UTF-8 with/without BOM, non-ASCII names, Windows drive
+  and UNC paths, and zero/one/many records. Assert that lookup never starts an
+  exporter or repairs a strict failure through host directory discovery.
+- Repeat selection and reads through virtual IO, host/virtual collisions,
+  missing/unreadable virtual sources, `ReadFileFS` and Open-based access. Check
+  provider/evidence, scope retention, unchanged `Path()`, absent virtual local
+  paths and known host-local byte identity, including cache round trips. Cover
+  cancellation during synchronous catalog/resource operations and strict cache
+  lookup; a canceled request must not publish exact success.
+- On Windows, test the `.ps1` exporter with a supplied registry inventory and
+  controlled valid font files whose family, numeric weight and slant are known.
+  Use valid font fixtures readable by WPF, not merely the minimal SFNT metadata
+  buffers used by Go parser tests. Do not depend on installed Arial or modify the
+  user's registry. Cover system/user path resolution, missing keys, injected
+  registry/read failures, duplicate preservation, unavailable WPF, encoding and
+  failed-refresh preservation. Retain generated fixture JSON for Go reader tests.
+- Keep exporter integration tests explicitly Windows-only; the ordinary offline
+  Go suite must run without PowerShell, WPF, installed fonts or network access.
+  Verify a separate `CGO_ENABLED=0` build/test run and the full offline race suite
+  on a race-supported host (the race detector itself requires cgo). Neither the
+  exporter nor the module gains a compiled non-Go helper dependency.
+
+Validation on 2026-12-05:
+
+- [windows_exporter_test.go](../windows_exporter_test.go) covers the portable
+  embedding/extraction contract, collision preservation, rollback and path
+  errors. Symlink cases run where symlink creation is available; Windows hosts
+  without that privilege skip only those cases.
+- [windows_catalog_test.go](../locate/systemfont/windows_catalog_test.go) covers
+  portable selection, aliases, scope/duplicate handling, support rejection,
+  precedence, schema/encoding/paths, retained IO, provenance and cancellation.
+  [fonts.json](../locate/systemfont/testdata/windows/fonts.json) is a synthetic
+  schema fixture, not a claimed capture from a Windows run.
+- [exporter_windows_test.go](../locate/systemfont/exporter_windows_test.go) and
+  [test-windows-font-catalog.ps1](../scripts/test-windows-font-catalog.ps1) provide
+  an opt-in `windows_exporter` integration test. It stages the production scripts
+  with `WriteWindowsExporter`, copies only the test harness from the checkout,
+  then runs it from a separate working directory. It writes valid Go-font
+  fixtures from the existing x/image dependency, exercises WPF and exporter
+  failures with a supplied inventory, then feeds the generated JSON to the Go
+  reader and loads the selected bytes with system IO. It uses no installed-font
+  assumptions, registry writes, Pester, network or custom compiled helper.
+- The full offline race suite and a separate `CGO_ENABLED=0` offline suite pass,
+  including the embedded-bundle regression tests. The root package tests and
+  tagged Windows integration test cross-compile with cgo disabled.
+  PowerShell and WPF are unavailable here, so neither the exporter nor its
+  Windows-only integration test has been executed. Windows PowerShell 5.1+ is
+  the target runtime, not a runtime claimed as tested in this workspace.
+
+```sh
+go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -tags windows_exporter -c -o /tmp/fontfind-windows-exporter.test.exe ./locate/systemfont
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -o /tmp/fontfind-root.test.exe .
+```
+
+Run the integration test on Windows:
+
+```sh
+go test -tags windows_exporter ./locate/systemfont -run '^TestWindowsPowerShellExporter$' -count=1 -timeout=90s
+```
+
 ## FONTFIND-02: resource origin and local path access
 
-Owner: `fontfind`. Status: implemented for fontconfig, saved macOS catalog,
+Owner: `fontfind`. Status: implemented for fontconfig, saved macOS/Windows catalogs,
 directory, Google Fonts and embedded providers, with controlled provenance/cache
 tests. FONTFIND-01 adds macOS retained-source and symlink/local-path fixtures.
 TySE integration for complete discovered-local-input protection and path export
 is a separate application deliverable. This does not gate byte-based loading,
 layout or selection inspection; existing explicit-input checks remain.
+The Windows catalog adapter preserves this same contract, including
+scope/provider versus byte-source distinctions and controlled virtual/host tests.
 
 Agreed scope: keep `ScalableFont.Path()` unchanged as the path inside its retained
 `fs.FS`. Add read-only provider/source information and a separate optional local
@@ -381,10 +622,13 @@ hash verification remains application work.
 ## FONTFIND-03: honor IO for selected-font filesystems
 
 Owner: `fontfind`. Status: implemented for fontconfig, directory fallback and the
-saved macOS catalog added by FONTFIND-01. Controlled IO regression tests cover
+saved macOS/Windows catalogs added by FONTFIND-01. Controlled IO regression tests cover
 legacy entry points and strict catalog lookup, including requested-family macOS
 metadata reads and retained-source loading.
 Nil/system-IO loading and TySE's byte-loading integration continue to work.
+The Windows adapter uses injected IO for its saved catalog and retained font
+bytes, trusting the export's metadata/support checks. Its portable acceptance
+cases pass; actual Windows exporter execution remains pending as noted above.
 
 Agreed scope: route configured-catalog reads and candidate/selected-font reads
 through the supplied IO and retain the resulting filesystem for loading. Apply
@@ -400,7 +644,7 @@ Current behavior in
   `USE_SYSTEM_IO` is nil. Its `DirFS` uses the OS-backed `LocalDirFS` wrapper,
   which adds explicit local-path provenance around `os.DirFS` (FONTFIND-02).
 - The injected IO controls the configuration directory and filesystem used to
-  read `fontconfig/fontlist.txt` or `macos/fonts.json`, via
+  read `fontconfig/fontlist.txt`, `macos/fonts.json` or `windows/fonts.json`, via
   [catalog.go](../locate/systemfont/catalog.go).
 - All successful lookup routes call `wrapDirFS`, which constructs the
   selected font's filesystem through the supplied `IO.DirFS`. The returned

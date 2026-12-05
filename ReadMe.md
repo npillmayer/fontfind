@@ -69,8 +69,12 @@ checks verified exact attributes; unknown values remain unknown. `WeightLabel`
 derives a display label without replacing the numeric weight. Replacing the
 resource also clears match metadata.
 
-Fontconfig uses trusted numeric catalog metadata. The saved macOS catalog supplies
-family/path, with weight/slant read only from that family's files. Directory
+Fontconfig and the saved Windows/WPF catalog use trusted numeric catalog metadata.
+`fontfind.WriteWindowsExporter(dir)` writes the embedded PowerShell exporter and
+its sibling module without a source checkout, returning the script's absolute
+path. Running it remains an explicit application/user action; the module has no
+cgo dependency. The saved macOS catalog supplies family/path, with weight/slant
+read only from that family's files. Directory
 results remain explicitly unverified. See the
 [catalog export and strict API documentation](locate/systemfont/ReadMe.md).
 
