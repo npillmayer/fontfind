@@ -123,6 +123,49 @@ read only from that family's files. Directory
 results remain explicitly unverified. See the
 [catalog export and strict API documentation](locate/systemfont/ReadMe.md).
 
+### Ordered matching (`package matching`)
+
+`matching.Match(ctx, request, entries)` ranks supplied catalog entries by ordered
+family, slant and weight preferences. It returns the selected resource, actual
+attributes, `HIGH`/`MODERATE`/`LOW`/`NONE` confidence and a short explanation.
+Family preferences try exact then substring matches; named weight buckets and
+known generic-family memberships are supported. Unknown metadata stays unknown.
+
+The operation performs no IO. Entries supply metadata and supported static
+resources. `systemfont.MatchCatalogs` connects the existing saved fontconfig,
+macOS and Windows catalogs to this matcher. The result
+retains the resource's filesystem and provenance, and can be loaded explicitly
+with `ReadFontData()`. The strict API remains separate and unchanged. See the
+[matching API and agreed examples](doc/tyse-font-discovery-and-instancing.md#first-matching-operation-implemented).
+
+### CLI: `fontfind find`
+
+```sh
+go build -o /tmp/fontfind ./cmd/fontfind
+/tmp/fontfind find --catalog fontconfig:/path/fontlist.txt \
+  --family Helvetica --family Arial --weight 400 --weight semi --json
+```
+
+Repeat `--catalog FORMAT:FILE` for ordered saved sources (`fontconfig`, `macos`,
+`windows`). Without `--catalog`, the command uses the existing config locations
+under `--app-key fontfind`. Repeat preference flags in priority order; commas
+stay literal. `--descriptor FILE` reads a JSON descriptor instead:
+
+```json
+{"name":["Helvetica","Arial","sans-serif"],"weight":[400,"semi"],"slant":["upright","italic"]}
+```
+
+`--generics FILE` supplies explicit family classifications, for example
+`{"Helvetica Neue":["sans-serif"]}`. macOS inspection requires named families
+or known generic members and reads only their files. The command performs no
+directory scanning, catalog refresh or downloads. Collection and variable fonts
+remain unsupported in this increment.
+
+Exit codes are 0 for a selection (including `LOW`), 1 for `NONE`, and 2 for errors.
+JSON reports unknown actual values as `null` and omits unavailable local paths.
+Without `--json`, output is human-readable. See the
+[adapter API, descriptor schema and error policy](doc/tyse-font-discovery-and-instancing.md#saved-catalog-adapter-and-cli-implemented).
+
 ### Resolution API (`package locate`)
 
 - `ResolveFontLoc(desc, resolvers...) FontPromise`

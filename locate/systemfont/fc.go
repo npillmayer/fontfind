@@ -90,6 +90,7 @@ func parseNumericRow(line string) (candidate, error) {
 	if collectionPath(file) {
 		c.problem = fmt.Errorf("%w: font collection", fontfind.ErrUnsupported)
 	}
+	c.supportKnown = indexErr == nil && varErr == nil && index == 0 && !variable && !collectionPath(file)
 	return c, nil
 }
 

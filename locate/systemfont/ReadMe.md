@@ -8,11 +8,26 @@ also supports unverified directory results. Neither lookup runs an exporter.
 
 ## API
 
+- `MatchCatalogs(ctx, request, options, io) (matching.Result, error)` (ordered preferences)
 - `FindStrict(appkey, io) locate.StrictFontLocator`
 - `FindLocalFontStrict(ctx, appkey, io, request) (fontfind.ScalableFont, error)`
 - `Find(appkey, io) locate.FontLocator` (legacy best effort)
 - `FindLocalFont(appkey, io, pattern, style, weight) (fontfind.ScalableFont, error)`
 - `type IO` (injected config and font-file access; nil means system IO)
+
+`MatchCatalogs` connects the existing readers to `matching.Match`. Its
+`MatchOptions` selects either ordered explicit `CatalogSource` values or an
+`AppKey` using the precedence below. Optional `Generics` maps catalog family
+names to complete generic memberships. It reloads catalogs per call, performs
+no directory fallback, and preserves resource IO/provenance.
+
+Fontconfig and Windows trust explicit static-support metadata. macOS reads
+only matching named families or known generic members; unknown classification
+does not cause a scan of all font files. Partial weight/slant can produce `LOW`
+after support is established. Unsupported candidates in a requested family
+still block selection. See the
+[adapter and CLI contract](../../doc/tyse-font-discovery-and-instancing.md#saved-catalog-adapter-and-cli-implemented)
+for source order, errors and examples. Existing strict lookup remains separate:
 
 ```go
 request := fontfind.Request{

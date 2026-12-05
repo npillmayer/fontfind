@@ -1,6 +1,6 @@
 # fontfind: Find and Obtain Fonts for TySE
 
-**Status:** Simplified architectural proposal; new matching rules remain under discussion  
+**Status:** Saved-catalog matching and `fontfind find` implemented; obtaining and catalog management next  
 **Date:** 2026-12-05
 
 ## Purpose
@@ -69,7 +69,8 @@ fallback. It does not become a source of verified matches.
 
 Descriptors express preferences from most specific/preferred to less specific
 or less preferred. The README example can be written as follows; file syntax
-and field names are illustrative:
+is illustrative YAML. The implemented CLI reads the equivalent JSON schema
+documented below:
 
 ```yaml
 name: [Helvetica, sans-serif]
@@ -87,8 +88,9 @@ equivalence buckets; they do not overwrite a font's actual numeric metadata.
 Keep upright, italic and oblique distinct. Optional stretch and axis coordinates
 can extend the descriptor when their selection rules are defined.
 
-The new descriptor format belongs to the broader matching workflow. Its eventual
-Go type must not silently change the existing `Descriptor` or strict `Request`.
+The new descriptor format belongs to the broader matching workflow. Its Go
+representation is `matching.Request`, separate from the existing `Descriptor`
+and strict `Request`. Descriptor-file decoding belongs to the CLI layer.
 
 ### Family names and generic buckets (agreed)
 
@@ -196,13 +198,56 @@ Assuming the other first-choice criteria also match:
 In every case the result reports the actual weight, including any fractional
 part. These are new-matcher semantics; the strict API remains unchanged.
 
-### Remaining matching decisions
+### Ranking rules and first examples (agreed)
 
-Decisions to discuss before implementing matching:
+Rank eligible candidates in this order:
 
-- How weight/slant preferences interact with the agreed family match tiers.
-- When an approximation outside the listed alternatives is permitted.
-- How ties and provider preferences are handled deterministically.
+1. Confirmed matches before uncertain matches. A known match to a declared
+   alternative precedes an earlier preference with required metadata missing.
+2. Family preference, with exact matches before substring matches within each
+   named preference. Generic preferences use known bucket membership.
+3. Slant preference, then weight preference, within the same family match tier.
+4. Distance from a named weight bucket's nominal value. For semibold, 600
+   precedes 580 when both are available; both can qualify for `HIGH`.
+5. Configured source order, then normalized family name and resource path.
+   Catalog row order must not affect the result.
+
+For equal filesystem-relative paths, use recorded provenance origin as a final
+stable key. If winning rows still tie, return an ambiguity error, including for
+duplicate rows. Do not equate opaque filesystems by guessing OS paths. Catalog
+adapters should remove duplicate records or supply distinct source priorities
+and resource origins where appropriate. Tied rows below a better candidate do
+not prevent selecting that candidate.
+
+The first implementation makes no approximation outside the listed choices.
+Known metadata contradicting every listed choice makes a candidate ineligible.
+Missing requested metadata can leave a plausible candidate at `LOW`, with the
+actual values still unknown. Unspecified criteria impose no restrictions and
+do not lower confidence merely because their metadata is missing.
+
+Use this descriptor for the first controlled examples:
+
+```yaml
+name: [Helvetica, Arial, sans-serif]
+weight: [400, semi]
+slant: [upright, italic]
+```
+
+All examples use readable catalogs and supported static resources. Candidates
+are upright unless explicitly marked otherwise:
+
+| Available candidates | Selected result | Confidence |
+| --- | --- | --- |
+| Helvetica 400; Helvetica Neue 400 | Helvetica 400 | HIGH |
+| Helvetica 600; Helvetica Neue 400 | Helvetica 600 | MODERATE |
+| Helvetica Neue 600; Arial 400 | Helvetica Neue 600 | MODERATE |
+| Helvetica 400 italic; Helvetica 600 upright | Helvetica 600 upright | MODERATE |
+| Helvetica with unknown weight; Arial 400 | Arial 400 | MODERATE |
+| Only Helvetica with unknown weight | Helvetica, weight still unknown | LOW |
+| Only Helvetica 700 | No match | NONE |
+
+Later support for broader approximation, additional attributes or obtaining a
+font after a source failure must be explicit; it does not change these rules.
 
 ## Confidence and explanations
 
@@ -211,15 +256,13 @@ and `NONE`. These summarize the selected match, not numerical probabilities or
 a proof of complete font validation. Confidence is returned with the result;
 the request does not carry a minimum-confidence threshold.
 
-The definition of `HIGH` and use of `MODERATE` for substring matches and later
-declared preferences are agreed. The remaining approximation behavior is still
-under discussion:
+The four levels have the following meanings for the first matching operation:
 
 | Confidence | Meaning |
 | --- | --- |
 | HIGH | Known metadata establishes every specified first preference, with an exact family-name match or known membership in a directly requested generic bucket. |
 | MODERATE | Known criteria are matched using a family-name substring or a later declared preference. |
-| LOW | Selection depends on an approximation or uncertain metadata. |
+| LOW | Selection is plausible but required metadata is unknown. |
 | NONE | No acceptable candidate can be selected under the configured policy. |
 
 ### HIGH: all specified first choices satisfied (agreed)
@@ -267,10 +310,11 @@ and failed instancing remain operational errors. Missing metadata may lower
 confidence or require targeted reading. An unsupported or unpreparable font
 cannot become a successfully obtained font merely by assigning it `LOW`.
 
-Confidence must not conceal operational failures or promise uniqueness after
-silently omitting troublesome candidates. Whether the new matcher can continue
-to a declared alternative after a failure, and how it reports that failure, is
-still to be defined. This does not alter existing strict rejection rules.
+Confidence must not conceal operational failures. The first matching operation
+ranks already supplied static entries and performs no IO; catalog access,
+resource reads and preparation retain their own errors. Continuing after an
+operational failure is a later integration policy, not an implicit `LOW` match.
+This does not alter existing strict rejection rules.
 
 ## Obtaining one concrete font
 
@@ -337,33 +381,68 @@ cannot satisfy strict matching. The new confidence levels do not replace
 Collection/variable-font preparation is introduced through the new workflow.
 
 The completed work recorded in [HANDOFFS.md](HANDOFFS.md) remains the foundation.
-This proposal does not claim that the new CLI or broader helper is implemented.
+The supplied-entry matching operation, saved-catalog adapters and `fontfind find`
+are implemented. Catalog management and the obtaining extensions remain planned.
 
 ## CLI scope
+
+Use [`github.com/urfave/cli/v3`](https://pkg.go.dev/github.com/urfave/cli/v3)
+for the CLI. Keep its command/flag types in the CLI layer; the matching library
+and TySE-facing API remain independent of command-line parsing. The first CLI
+increment uses v3.14.0, pinned in `go.mod`.
 
 The CLI should expose catalog management, finding from descriptor files,
 obtaining/caching/exporting concrete fonts, and explicit collection extraction
 or variable-font instancing. Library operations supply the implementation;
 the CLI adds input/output handling and useful human-readable or JSON reports.
 
-Choose command names and flags after the descriptor and result behavior is
-settled. Include cache/project-folder configuration and explicit catalog refresh.
+`fontfind find` implements descriptor-file input, preference flags and text/JSON
+output as documented below. Add cache/project-folder configuration and explicit
+catalog refresh as the corresponding library operations become available.
 Google Fonts access, downloads and external instancing follow the caller's
 configured source/backend policy.
 
-## Implementation order
+## Implementation sequence (agreed)
 
-1. Settle the remaining interactions between criteria, tie-breaking, provider
-   preferences and approximation rules using small concrete examples. Family
-   exact-then-substring order, generic buckets, weight buckets and aliases are
-   agreed. `HIGH` requires every specified first choice, including directly
-   requested buckets; family substring matches are `MODERATE`.
-2. Implement catalog-based matching and concise results, keeping the strict API
-   regression tests intact.
-3. Expose catalog management and find/obtain operations through a small CLI.
-4. Add collection extraction and the optional instancing backend, backed by a
-   cache and explicit support checks.
-5. Connect TySE to the obtained resource and validate real shaping/layout use.
+Build one working path at a time: a minimal matching library first, with a thin
+CLI in the same initial increment, then expand both together. Introduce types
+only as needed by the working operation and its tests.
+
+1. **Turn matching rules into concrete examples.** Use small controlled candidate
+   lists and expected results for Helvetica versus Helvetica Neue, weight
+   alternatives, generic buckets, missing metadata and ties. Settle the remaining
+   ranking decisions through those examples, then make them permanent tests.
+   Family exact-then-substring order, generic buckets, weight buckets/aliases and
+   the agreed confidence behavior form the starting cases.
+2. **Implement one small matching operation.** Given a descriptor and catalog
+   entries, return the selected resource, actual attributes, confidence and a
+   short explanation. Keep matching independent of CLI parsing, downloads and
+   instancing. Reuse catalog/IO code where useful while keeping the new matching
+   policy separate from strict acceptance.
+3. **Connect existing catalog readers and expose `fontfind find`.** Read a
+   descriptor file, search a saved catalog and print a useful result or JSON.
+   Use urfave/cli/v3 and call the same library operation TySE will use. This
+   completes the first increment; do not wait for all obtaining features before
+   exercising the CLI.
+4. **Add obtaining and catalog management.** Begin with loading/exporting ordinary
+   static fonts through existing resource APIs. Add catalog refresh commands,
+   cache configuration and Google Fonts integration using existing facilities
+   where possible.
+5. **Add collection extraction and variable-font instancing.** Extend the
+   obtaining step with the optional backend, controlled support checks and cache
+   handling. Ordinary matching and CLI operations should continue to use the
+   same workflow.
+
+The first deliverable is implemented: find a static font from a saved catalog using ordered
+preferences and return its resource, actual attributes, confidence and explanation
+through both Go and the CLI. TySE can begin using that library operation without
+waiting for collection or variable-font support, then consume the obtaining
+extensions as they become available.
+
+Keep the existing strict API and its regression tests unchanged throughout.
+The CLI must not implement a second copy of matching policy, and public type
+design should follow the concrete use cases rather than precede them as a
+separate framework-building phase.
 
 Use controlled catalogs and fonts for exact-then-substring preference order,
 generic membership and keyword/name collisions, weight labels, unknown metadata,
@@ -372,10 +451,221 @@ instancing separately, including output usability and source changes. Keep the
 ordinary suite offline; real external-backend tests should be opt-in. Preserve
 the full offline race and pure-Go checks as implementation develops.
 
+### First matching operation (implemented)
+
+[`matching.Match`](../matching/match.go) is a stateless, pure-Go operation:
+
+```go
+func Match(ctx context.Context, request Request, entries []Entry) (Result, error)
+```
+
+The small public types live in the `matching` sub-package so existing root
+`Request`, `Descriptor`, legacy confidence types and strict APIs keep their
+contracts. A request can be constructed as follows:
+
+```go
+request := matching.Request{
+    Families: []matching.FamilyPreference{
+        {Name: "Helvetica"}, {Name: "Arial"}, {Name: "sans-serif"},
+    },
+    Weights: []matching.WeightPreference{{Value: 400}, {Label: "semi"}},
+    Slants:  []fontfind.Slant{fontfind.SlantUpright, fontfind.SlantItalic},
+}
+result, err := matching.Match(ctx, request, entries)
+```
+
+An omitted criterion is unrestricted; at least one criterion is required.
+`FamilyPreference.Literal` provides the keyword/name override. Each weight
+preference supplies exactly one numeric `Value` or bucket `Label`. Numeric
+matching uses equality without a tolerance. Bucket membership uses direct
+interval comparisons, preserving fractional values immediately below boundaries.
+
+An `Entry` supplies the existing `fontfind.ScalableFont` resource, authoritative
+`Actual` attributes, optional catalog `Aliases`, generic memberships and a
+nonnegative `SourceOrder` (lower first). `Generics == nil` means unknown
+classification; a non-nil empty slice means known membership in none of the
+three buckets. Nonempty memberships are the complete known set and can overlap.
+Legacy font name/style/weight fields and filenames never fill missing metadata.
+
+The result contains `Font`, `Actual`, `Confidence` and `Explanation`. A successful
+selection retains its filesystem, relative path, optional confirmed local path
+and provenance, including Google Fonts download-cache provenance. Its strict
+`MatchInfo` is cleared on the returned copy; `HIGH` is not strict acceptance.
+Requests and entries are not mutated. Callers must not mutate shared input
+slices while matching is in progress.
+
+No selection returns `matching.None` (`NONE`) and nil error. Invalid requests
+wrap `fontfind.ErrInvalidRequest`; invalid entries wrap `ErrInvalidCatalog`.
+All supplied entries are validated, including nonmatching rows. Unresolved
+winning ties wrap `ErrAmbiguous`; context cancellation is preserved. Errors
+return `NONE` with no selected resource. A nil context is allowed.
+
+This operation ranks supplied entries for supported static resources. It performs
+no catalog loading, font reads, support validation, downloads or instancing.
+The caller admits supported resources; confidence does not establish support.
+Explicitly reading `result.Font.ReadFontData()` can fail separately. The catalog
+adapter and CLI below call this same operation; its ranking policy remains
+independent of loading and command-line parsing. `Request.Validate()` lets
+callers reject malformed preferences before catalog IO.
+
+Controlled tests in [`matching/match_test.go`](../matching/match_test.go) cover
+the agreed examples in every candidate order, Unicode names and literal
+punctuation, aliases, generic keyword collisions and overlapping memberships,
+all weight boundaries and fractional precision, unknown metadata and known
+contradictions, source/tie rules, malformed input, cancellation and concurrent
+read-only calls. Tracked virtual filesystems verify no IO during matching,
+retained read errors, unchanged provenance, optional local paths and separation
+from strict acceptance. The existing strict regression tests remain unchanged.
+
+Validated on 2026-12-05:
+
+```sh
+go test ./matching -count=1 -timeout=30s
+go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+```
+
+All passed. The full suites omit only the live Google Fonts network test;
+controlled Google Fonts, catalog, provenance, IO and strict-regression tests run.
+The pure-Go suite was rerun with build-cache access after the sandbox blocked a
+cache read. The new package includes an executable `ExampleMatch`.
+
+### Saved-catalog adapter and CLI (implemented)
+
+[`systemfont.MatchCatalogs`](../locate/systemfont/matching.go) is the Go operation
+behind the CLI:
+
+```go
+result, err := systemfont.MatchCatalogs(ctx, request, systemfont.MatchOptions{
+    Catalogs: []systemfont.CatalogSource{
+        {Provider: fontfind.ProviderFontconfig, Path: "saved/fontlist.txt"},
+    },
+    Generics: map[string][]string{
+        "Helvetica Neue": {"sans-serif"},
+    },
+}, nil) // nil IO uses normal OS file access
+```
+
+Supply either ordered explicit `Catalogs` or `AppKey`, not both. `AppKey` reuses
+the existing saved-catalog locations and precedence: fontconfig, macOS, Windows;
+only an absent catalog permits trying the next. Explicit catalogs all participate
+in one match, with their argument order supplying `SourceOrder`. A missing or
+malformed explicit catalog is an error. Empty catalogs and valid catalogs with no
+eligible candidate return `NONE`; missing catalogs are operational errors.
+
+The adapter reuses the existing readers and IO/resource binding on every host.
+It performs no directory scanning, catalog refresh, exporter execution, network
+access or font download. Each call reloads the catalog; targeted macOS metadata
+reads are cached per resource path for that call. Nil IO uses OS files. Injected
+IO retains its filesystem and provenance without deriving local paths from names.
+Catalog paths are paths on the caller's filesystem; font paths have the meaning
+recorded in the catalog and are not rebased beside the catalog file.
+
+Fontconfig and Windows trust their saved numeric attributes and explicit static
+support metadata without opening font files. Legacy fc-list rows and incomplete
+support records are rejected with `ErrUnverified`. Missing weight/slant may
+produce `LOW` only when static support is established. macOS reads the files
+of exact/substring family matches or explicitly known generic members, using
+the existing metadata reader. A macOS request must include family preferences;
+weight-only queries cannot trigger a scan of all font contents. Unknown generic
+classification cannot trigger font inspection either. Supply generic assignments
+to establish the families to inspect for a generic-only request.
+
+`Generics` maps literal catalog families/aliases to their complete memberships.
+Missing keys mean unknown; `[]` means no memberships; `null` is invalid. The same
+NFC/whitespace/case equivalence applies to the family keys. Membership aliases and
+overlap follow the matcher rules. Conflicting assignments for equivalent names
+or aliases are errors, never an arbitrary map-order choice. These catalogs do
+not provide the needed generic classification themselves; names and filenames
+are not used to invent one.
+
+Identical records for one resource are collapsed. Windows localized names merge
+as aliases, with a deterministic catalog name reported as `Actual.Family` and
+registration scopes preserved. Conflicting weight/slant records for one path
+are ambiguous. For non-Windows catalogs, conflicting family records are also
+ambiguous. Resources in different explicit sources retain their source priority.
+
+Unsupported or unreadable candidates in a named match or known generic group
+block selection, even beside a supported alternative. Unknown-classification
+candidates have lower priority than confirmed matches: their support or
+inspection problems may be bypassed only if the result is fully known (`HIGH`
+or `MODERATE`). Otherwise those problems return an error with no selection,
+rather than `LOW` or `NONE`. Strict rejection rules remain unchanged. Reading
+a selected fontconfig/Windows resource may still fail later; a catalog match
+does not promise that its file is readable or has not changed.
+
+Build the CLI from this checkout:
+
+```sh
+go build -o /tmp/fontfind ./cmd/fontfind
+/tmp/fontfind find --catalog fontconfig:/path/fontlist.txt \
+  --family Helvetica --family Arial --family sans-serif \
+  --weight 400 --weight semi --slant upright --slant italic --json
+```
+
+Repeat `--catalog FORMAT:FILE` in source order; formats are `fontconfig`, `macos`
+and `windows`. Without it, `--app-key` defaults to `fontfind`. Preference flags
+are repeatable and ordered; commas are literal characters, not separators.
+Omitting a criterion leaves it unrestricted. At least one criterion is required.
+No confidence threshold is imposed by the command.
+
+`--descriptor request.json` replaces all preference flags. The JSON file is:
+
+```json
+{
+  "name": ["Helvetica", "Arial", "sans-serif"],
+  "weight": [400, "semi"],
+  "slant": ["upright", "italic"]
+}
+```
+
+Use `{"family":"sans-serif"}` in the `name` array for a literal family whose
+name collides with a keyword. Numeric JSON weights are numbers; strings are
+bucket labels. `--generics groups.json` reads a separate object such as
+`{"Helvetica Neue":["sans-serif"],"Example Mono":["serif","monospace"]}`.
+Unknown/duplicate fields, null values, trailing JSON and unsupported descriptor
+criteria are rejected. YAML decoding is not implemented in this increment.
+
+Text and JSON output include the actual attributes, confidence, explanation,
+relative `path`, optional confirmed `local_path`, provider, storage source and
+origin. JSON uses `confidence`, `explanation`, `actual` and `resource` fields;
+unknown actual values are `null`. Windows `scope` retains the existing numeric
+bitset (1 system, 2 user, 3 both). `NONE` omits `actual` and `resource`.
+
+Exit status is 0 for a selected font, including `LOW`; 1 for `NONE`; and 2 for
+invalid input or operational errors. Results go to stdout; errors go to stderr
+without a successful result. Help exits 0 without catalog IO. Output errors
+propagate as command failures. The CLI calls the Go adapter and contains no
+second implementation of matching policy.
+
+Controlled integration tests cover all three saved formats, both filesystem
+read interfaces, source ordering, catalog precedence, aliases and duplicate
+conflicts, scoped macOS reads, generic assignments, support versus unknown
+attributes, cancellation and concurrent calls. Command tests cover descriptor
+and flag equivalence, literal commas/keywords, JSON and human output, local and
+virtual provenance, empty/malformed input, help, output errors and exit codes.
+Collection extraction, variable instancing, catalog management, obtaining/export
+commands and Google Fonts catalog integration remain subsequent increments.
+
+Validated on 2026-12-05 after connecting the catalog readers and CLI:
+
+```sh
+go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
+CGO_ENABLED=0 go build -o /tmp/fontfind-catalog-cli ./cmd/fontfind
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/fontfind-catalog-cli.exe ./cmd/fontfind
+```
+
+All passed. The full suites omit only the live Google Fonts network test and
+include the existing strict regression tests. The pure-Go suite and CLI builds
+were rerun with build-cache access after sandbox cache-read denials. The Windows
+check is cross-compilation; native Windows execution was not performed.
+
 ## References
 
 - [fontfind mission and existing APIs](../ReadMe.md)
 - [Existing handoff contracts and validation](HANDOFFS.md)
 - [Saved catalogs and exporters](../locate/systemfont/ReadMe.md)
 - [TySE font-loading design](../../tyse/doc/DESIGN.md)
+- [urfave/cli/v3 package documentation](https://pkg.go.dev/github.com/urfave/cli/v3)
 - [FontTools instancer documentation](https://fonttools.readthedocs.io/en/latest/varLib/instancer.html)

@@ -93,7 +93,8 @@ func parseWindowsCatalog(data []byte) ([]candidate, error) {
 					problem = fontfind.ErrUnverified
 				}
 			}
-			entries = append(entries, candidate{path: face.File, attributes: a, problem: problem})
+			entries = append(entries, candidate{path: face.File, attributes: a, problem: problem,
+				supportKnown: windowsSupport(face) == nil})
 		}
 	}
 	for i := range entries {

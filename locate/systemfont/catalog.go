@@ -18,6 +18,9 @@ type candidate struct {
 	legacyStyle string
 	problem     error
 	scope       fontfind.RegistrationScope
+	// Admission for the broader matcher, independently of missing attributes.
+	// Strict selection continues to use problem and its existing rules.
+	supportKnown bool
 }
 
 type catalog struct {
