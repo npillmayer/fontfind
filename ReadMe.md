@@ -1,5 +1,50 @@
 # fontfind
 
+## Mission Statement
+
+`fontfind`: "I want to find and obtain a certain font".
+
+  - "find": discover on my local computer or with Google fonts
+  - "obtain": cache it and load it
+  - "a certain": selected by a couple of criteria
+  - "font": a single concrete instantiated font
+
+Discovery of fonts is done via catalogs. We use `fontconfig` for systems where it's available, and
+system-specific solutions on Windows and MacOS. Catalogs and their management and usage are
+central to `fontfind`.
+
+This package offers library types and functions, as well as a CLI.
+
+The CLI 
+
+  - manage catalogs
+  - locate font by descriptor / criteria input files
+  - locate single fonts, font collections, online-fonts (Google)
+  - cache fonts in system-wide location, or project-specific folder
+  - extract concrete static font from collection, and from variable font
+
+Font-discovery is a inherently non-exact process. Different foundries use different names,
+specifications, weights, etc.  We will only care for 4 levels of confidence for a match:
+
+  - HIGH
+  - MODERATE
+  - LOW
+  - NONE
+
+Users will use input-descriptors as a request for locating a font. We will align criteria 
+into equivalence-buckets.
+
+Example:
+
+  - name: Helvetica, sans serif
+  - weight: 400, semi, bold
+
+values have to be ordered from most specific to less. For the example above, the user is
+requesting a Helvetica font if available, another sans serif otherwise. The font weight
+should be 400 if available, otherwise semi(-bold), otherwise bold.
+
+## Usage
+
 `fontfind` is a Go package for discovering and loading scalable fonts from multiple sources.
 
 The package is built around one practical goal: given a font request (`family pattern`, `style`, `weight`), return a usable font resource that can be loaded as bytes. Resolution is provider-based and can combine:

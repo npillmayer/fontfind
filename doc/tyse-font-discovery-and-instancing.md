@@ -1,353 +1,381 @@
-# TySE: Font Discovery, Resolution, and Variable-Font Instancing
+# fontfind: Find and Obtain Fonts for TySE
 
-**Status:** Architectural proposal / implementation notes  
+**Status:** Simplified architectural proposal; new matching rules remain under discussion  
 **Date:** 2026-12-05
 
-## Executive summary
+## Purpose
 
-TySE should have a dedicated **font preparation layer** in front of its typesetting engine. Given a user-facing font request (for example, *Roboto Bold*, weight 700), that layer should discover available font faces, choose a suitable face, and—if the selected face is variable—materialize a static OpenType instance at the requested axis coordinates. The result should be an immutable, cacheable font file that TySE can parse, shape, typeset, subset, and embed in a PDF without needing to know how the font was originally distributed.
+Follow the [README mission](../ReadMe.md#mission-statement):
+“I want to find and obtain a certain font.”
 
-The font-discovery Go library already being extended for TySE is a natural home for this functionality and can expose a standalone CLI. Architecturally, however, **discovery**, **resolution**, and **preparation** should remain distinct components.
+fontfind manages catalogs, selects fonts from a few criteria, and obtains a
+single concrete static font that an application can load. It serves TySE through
+a Go library and provides the same capabilities through a CLI. Local fonts,
+collections, variable fonts and Google Fonts belong to this scope.
 
-A practical implementation strategy is to start with FontTools `varLib.instancer` as a subprocess-backed instancing implementation, establish the Go API/CLI/cache contract, and only then consider a native Go instancer.
+This revision replaces the earlier Observation/Evidence framework, generic
+per-field fact states, observation histories and public completeness/identity
+machinery. Those proposed types and inspection interfaces are no longer the
+implementation plan. The existing strict API remains unchanged.
 
-## 1. Motivation and scope
+## Library and CLI responsibilities
 
-TySE's usual output is PDF. Its existing OpenType parsing and shaping infrastructure benefits from consuming concrete font outlines and metrics. Variable fonts complicate this because a design-space location must be selected and variation-dependent outlines, metrics, and layout data evaluated.
-
-Rather than requiring the core typesetter to handle all of these variation mechanisms, the preparation layer can perform that work once per requested font instance. Benefits:
-
-- A uniform static-font input contract for the typesetter and PDF pipeline.
-- Reusable font instances across documents through a content-addressed cache.
-- No repeated interpolation during text shaping and layout.
-- A useful standalone CLI for inspection, resolution, and preparation.
-- A clear future insertion point for licensing checks, diagnostics, font subsetting, and project-local or remote fonts.
-
-This proposal concerns the **selection and preparation of fonts**. It does not prescribe the internals of TySE's text layout, math layout, or PDF painter.
-
-## 2. Proposed architecture
-
-```text
-User font specification
-  family = "Roboto"
-  weight = 700
-  style  = normal
-  stretch = normal
-  optional axes: opsz=12, ...
-            |
-            v
-       Font discovery
-    installed / project fonts
-            |
-            v
-       Font resolution
-   exact face / variable match / fallback
-            |
-       +----+----+
-       |         |
-  Static face  Variable face
-       |         |
-       |    Resolve axes
-       |         |
-       |    Static instancing
-       |         |
-       +----+----+
-            |
-            v
-    Immutable prepared font
-    + provenance / metrics
-            |
-            v
-      TySE shaping/layout
-            |
-            v
-      PDF glyph usage scan
-            |
-            v
-      Optional subsetting
-            |
-            v
-         PDF embedding
-```
-
-### Separation of responsibilities
-
-| Component | Responsibility |
+| Operation | Responsibility |
 | --- | --- |
-| **Discovery** | Enumerate candidate fonts, files and collection faces; read their metadata. |
-| **Resolution** | Match family, weight, style, stretch and optional variation requests; apply policy for fallbacks. |
-| **Preparation** | Instantiate variable fonts when necessary, cache results, record provenance, and return a concrete font face. |
-| **TySE** | Shape/layout using prepared font data, then render and embed fonts in PDF. |
+| Manage catalogs | Create/import, inspect and explicitly refresh catalogs for configured sources. |
+| Find | Interpret ordered preferences, search catalogs and select a candidate with a confidence level and explanation. |
+| Obtain | Read or download the selected resource, extract a collection face or instantiate a variable font when required, and load/cache the concrete result. |
+| Cache/export | Store fonts in a configured shared cache or project folder and return bytes or a confirmed local path. |
 
-These can share a Go repository or executable while retaining separable APIs.
+The ordinary flow is:
 
-## 3. Matching and resolution policy
-
-For a request such as `family=Roboto`, `weight=700`, `style=normal`:
-
-1. Look for an appropriate installed static face (Roboto Bold).
-2. Look for a compatible variable face whose relevant axis ranges cover the request (for example `wght=700`).
-3. If necessary, apply defined fallback/substitution policy (for example a nearby static weight or another family).
-
-An exact static face and a variable face instantiated at the exact requested coordinates are generally preferable to a mismatched static weight. The precise ranking should be a documented policy, not an accidental consequence of discovery order.
-
-### Axis handling
-
-- Use the font's `fvar` axis definitions (min/default/max), plus `avar` coordinate remapping where applicable.
-- Map standard user-facing properties to standard axes where supported: `wght` for weight, `wdth` for width, `ital`/`slnt` for italic or slant. Do not blindly map arbitrary nonstandard axes.
-- For a conventional `wght` axis, CSS weight 700 usually corresponds to axis coordinate 700, but check the actual axis range and semantics.
-- Preserve the distinction between **requested CSS-like properties** and **resolved axis coordinates**. Record any clamping or substitutions as diagnostics.
-- Unspecified axes should normally take their font-defined defaults unless an explicit policy says otherwise.
-- A named instance can provide a useful starting set of coordinates but does not replace explicit axis resolution.
-
-### Optical size (`opsz`)
-
-Optical size is not necessarily a property of a family/weight pair. The same face may need distinct instances for 10 pt body text, 24 pt headings and 48 pt display text. A preparation API should therefore support an explicit `opsz` coordinate. If none is provided, initially use the font-defined default rather than guessing an optical size.
-
-This argues for **on-demand instancing** and caching by the complete resolved axis tuple, not one static file per style name.
-
-## 4. Suggested Go data model
-
-Illustrative interfaces (adapt to the existing font-discovery package):
-
-```go
-type FontQuery struct {
-    Family  string
-    Weight  int              // CSS-like 100..900 request
-    Style   string           // normal, italic, oblique
-    Stretch float64          // CSS-like percentage, e.g. 100
-    Axes    map[string]float64 // explicit OpenType axis coordinates
-}
-
-type ResolvedFont struct {
-    SourcePath  string
-    SourceIndex int          // index of a face inside TTC/OTC
-    Family      string
-    PostScript  string
-    Axes        map[string]float64 // fully resolved axis tuple
-    IsVariable  bool
-    Diagnostics []string
-}
-
-type PreparedFont struct {
-    Path        string
-    FaceIndex   int
-    Family      string
-    PostScript  string
-    SourcePath  string
-    SourceIndex int
-    Axes        map[string]float64
-    Generated   bool
-    CacheKey    string
-}
+```text
+descriptor -> catalog search -> ranked selection -> obtain concrete font
+                                                   -> TySE or exported file
 ```
 
-A useful high-level entry point could be:
+Finding and obtaining remain separable so a CLI can explain a selection without
+downloading or instantiating it. TySE owns shaping, layout, PDF rendering and
+subsetting after glyph usage is known.
 
-```go
-func (p *Preparer) Prepare(ctx context.Context, q FontQuery) (PreparedFont, error)
+## Catalogs and targeted metadata reads
+
+Catalogs are central. Use saved fontconfig catalogs where available, saved
+macOS catalogs, the Windows PowerShell/WPF export, and the Google Fonts catalog
+for online discovery. Catalog management and refresh are explicit operations;
+ordinary lookup does not launch an exporter. Keep installed-catalog precedence
+and existing readers as documented in the
+[systemfont guide](../locate/systemfont/ReadMe.md).
+
+A catalog entry needs practical information: family names, available numeric
+weight/slant, a resource location, and collection or variation information where
+available. Missing metadata stays unknown. It does not need a public history of
+claims or a verification framework.
+
+Search named families from catalog metadata first. Read candidate font files
+only when extra information is needed, such as a collection index, macOS
+weight/slant or variable-axis definitions. These reads remain separate from
+catalog enumeration and use the retained source filesystem. Do not read every
+installed font to build another metadata index.
+
+Broader criteria such as “sans serif” need documented catalog classifications or
+configured equivalence groups. Do not silently invent a classification from a
+filename. The initial generic buckets and membership rules are defined below.
+
+Directory scanning remains the existing host-based, best-effort, unverified
+fallback. It does not become a source of verified matches.
+
+## Descriptors and ordered preferences
+
+Descriptors express preferences from most specific/preferred to less specific
+or less preferred. The README example can be written as follows; file syntax
+and field names are illustrative:
+
+```yaml
+name: [Helvetica, sans-serif]
+weight: [400, semi, bold]
 ```
 
-Internally, expose matching and instancing as independently testable operations:
+The request prefers an exact Helvetica family match, then a family containing
+Helvetica, otherwise another sans-serif family. It prefers weight 400, otherwise
+semibold, otherwise bold. Values within each list retain their order;
+normalization must not discard that order.
 
-```go
-func (r *Resolver) Resolve(ctx context.Context, q FontQuery) (ResolvedFont, error)
+Use numeric weight as the underlying value, preserving the existing 1..1000
+range including fractions. Accept documented labels and synonyms through
+equivalence buckets; they do not overwrite a font's actual numeric metadata.
+Keep upright, italic and oblique distinct. Optional stretch and axis coordinates
+can extend the descriptor when their selection rules are defined.
 
-type Instancer interface {
-    Instantiate(ctx context.Context, src ResolvedFont, dst string) error
-}
+The new descriptor format belongs to the broader matching workflow. Its eventual
+Go type must not silently change the existing `Descriptor` or strict `Request`.
+
+### Family names and generic buckets (agreed)
+
+Each named family preference tries exact matches, then substring matches, before
+advancing to the next preference. Compare catalog family names using Unicode NFC,
+collapsed whitespace and case-insensitive comparison. Punctuation and words
+remain significant. An exact match compares the full normalized name; a substring
+match finds the normalized requested name inside the normalized catalog family
+name. It is not a regular-expression match or limited to a name prefix.
+
+Catalog-provided alternate names for the same family can match. Keep substitutes
+as separate preferences rather than declaring them aliases of the requested
+family. For example:
+
+```yaml
+name: [Helvetica, Arial, sans-serif]
 ```
 
-The API should also allow an *exact-match* mode that reports failure rather than substituting a font silently.
+The family search order is:
 
-## 5. CLI design
+1. Exact Helvetica.
+2. Families containing Helvetica, such as Helvetica Neue.
+3. Exact Arial.
+4. Families containing Arial.
+5. Members of the sans-serif bucket.
 
-A small command-line program such as `tyse-font` could provide three distinct operations:
+Thus an eligible Helvetica Neue match precedes an eligible Arial match.
+Similarly, Times can match Times New Roman. A substring match is rated
+`MODERATE` when the other criteria are established; it never qualifies for
+`HIGH`, even for the first family preference. Preference order determines
+ranking; confidence describes the selected match. Report the actual selected
+family and explain the substring match, for example “Requested Helvetica;
+selected Helvetica Neue by family-name substring.” Do not relabel the result
+as Helvetica.
 
-### Resolve a user-facing request
+The initial generic buckets are:
 
-```sh
-tyse-font resolve \
-  --family "Roboto" \
-  --weight 700 \
-  --style normal \
-  --json
-```
-
-Output: selected source file/face, metadata, resolved axes, whether instancing is required, and any fallback decisions.
-
-### Prepare a concrete face
-
-```sh
-tyse-font prepare \
-  --family "Roboto" \
-  --weight 700 \
-  --style normal \
-  --output ./fonts/ \
-  --json
-```
-
-Output: path to the original static face or a generated, cached static instance, together with provenance information.
-
-### Instantiate an explicit font file
-
-```sh
-tyse-font instantiate Roboto-VF.ttf \
-  --axis wght=700 \
-  --axis wdth=85 \
-  --output Roboto-BoldCondensed.ttf
-```
-
-Machine-readable `--json` output is especially useful for build tooling and TySE integration. These commands illustrate a proposed interface, not currently implemented CLI flags.
-
-## 6. Instancing implementations
-
-### FontTools: recommended reference/initial backend
-
-FontTools provides `varLib.instancer`:
-
-```sh
-python3 -m pip install fonttools
-
-fonttools varLib.instancer \
-  MyVariableFont.ttf \
-  wght=700 wdth=85 \
-  --static \
-  -o MyFont-BoldCondensed.ttf
-```
-
-`--static` fixes unspecified axes at their defaults, producing a fully static font rather than a partially variable one. Without that option, an explicit axis may be pinned while other axes remain variable.
-
-This is a good starting backend because it avoids coupling the initial CLI/cache work to the more difficult OpenType variation algorithms. Pin and test an explicit FontTools version in reproducible builds. The exact support for advanced font features should be tested against representative fonts.
-
-**Reference:** https://fonttools.readthedocs.io/en/latest/varLib/instancer.html
-
-### Go alternatives for investigation
-
-- **seehuhn/go-sfnt** — https://github.com/seehuhn/go-sfnt . Investigate the `Font.Instantiate` API, variation handling, ability to write static fonts, and current license. At the time of this discussion it appeared particularly relevant as a pure-Go approach; verify the exact supported table coverage and licensing before adoption.
-- **boxesandglue/textshape** — https://github.com/boxesandglue/textshape . Worth inspecting for variable-font processing, shaping, and potential subsetting/instancing integration. Verify whether it provides a complete static-file instancer for the intended input fonts.
-
-A native Go backend could eventually replace the subprocess without changing the user-facing interface. Avoid integrating another entire font representation into TySE merely to obtain instancing, unless the tradeoff is worthwhile.
-
-## 7. What instancing must resolve
-
-Physical instancing is more than choosing a master outline. Depending on the font, a static output must account for:
-
-| OpenType table / mechanism | Role |
+| Bucket | Meaning |
 | --- | --- |
-| `fvar` | Axis definitions, limits, and named instances. |
-| `avar` | Nonlinear coordinate mapping. |
-| `gvar` | TrueType glyph-outline deltas. |
-| `CFF2` | Variable CFF outline data. |
-| `HVAR` / `VVAR` | Variation-dependent horizontal/vertical metrics. |
-| `MVAR` | Font-wide metric adjustments. |
-| `GDEF` / `GPOS` | Variation-indexed layout measurements where present. |
-| `GSUB` FeatureVariations | Substitution choices conditional on variation coordinates. |
-| `cvar` | Variation of TrueType CVT values used for hinting. |
-| Other advanced variation mechanisms | May require extra handling; validate actual instancer support. |
+| serif | Known serif classification |
+| sans-serif | Known sans-serif classification |
+| monospace | Known fixed-width classification |
 
-The output must remain internally consistent for the glyph outlines, advances, font metrics and shaping/layout behavior actually used by TySE. Removing variation tables without evaluating their effects is not sufficient.
+Membership can overlap: a font may be both serif and monospace. Use catalog
+classification where available, or an explicit family-to-bucket assignment
+stored alongside the catalog. Missing classification remains unknown; do not
+infer membership merely from a filename or a substring of the family name.
 
-In particular, shape a test string both against the variable font at the chosen coordinates and against the generated static instance; glyph selection, glyph advances, and placements should agree within expected rounding tolerances.
+Reserve these generic keywords in the new descriptor, with case-insensitive
+comparison and normalized whitespace, and accept `sans serif` as an alias for
+`sans-serif`. Other strings are family-name preferences. An explicit form such
+as `{family: "sans-serif"}` forces family-name interpretation when a real name
+collides with a keyword; quoting a scalar alone does not provide that distinction.
+Generic preferences use bucket membership, not family-name substring matching.
 
-## 8. Cache and provenance
+Assuming the other first-choice criteria also match, `name: [sans-serif]` can
+produce `HIGH` with known membership. Using the generic alternative in
+`name: [Helvetica, sans-serif]` produces `MODERATE`. Unknown classification cannot
+establish a `HIGH` generic match. Choosing among several eligible members is a
+separate ranking decision; a bucket does not designate one universal substitute.
+These rules apply only to the new matcher, leaving strict literal matching
+unchanged.
 
-Store generated instances in a dedicated TySE-managed cache, **not** in system font directories. A possible Unix-like location is:
+### Weight buckets and aliases (agreed)
 
-```text
-~/.cache/tyse/fonts/
-  <cache-key>.ttf
-  <cache-key>.json
-```
+Named weights use the boundaries already implied by the existing
+[`WeightLabel`](../selection.go) helper. Numeric requests remain exact; these
+buckets apply when a descriptor requests a weight label.
 
-Use platform-appropriate cache paths, for example via Go's `os.UserCacheDir`.
+| Bucket | Nominal weight | Numeric range |
+| --- | ---: | --- |
+| thin | 100 | 1 <= w < 150 |
+| extra-light | 200 | 150 <= w < 250 |
+| light | 300 | 250 <= w < 350 |
+| regular | 400 | 350 <= w < 450 |
+| medium | 500 | 450 <= w < 550 |
+| semibold | 600 | 550 <= w < 650 |
+| bold | 700 | 650 <= w < 750 |
+| extra-bold | 800 | 750 <= w < 850 |
+| black | 900 | 850 <= w < 950 |
+| extra-black | 1000 | 950 <= w <= 1000 |
 
-The cache key should incorporate:
+Midpoint values belong to the heavier bucket: 550 is semibold, for example.
+Fractional numeric weights use the same intervals. Unknown, non-finite or
+out-of-range values belong to no bucket. The nominal value identifies the
+bucket's center; it never replaces the font's actual numeric metadata.
 
-- Content hash or reliable fingerprint of the original font bytes.
-- Source face index for TTC/OTC collections.
-- All resolved variation-axis coordinates, in canonical order.
-- Instancer/backend identifier and version.
-- Any relevant preparation options.
+Request labels accept case, spacing and hyphen variations, including
+`Semi Bold`, `semi-bold` and `semibold`. The initial additional aliases are:
 
-Do not key only by family/style or source filename: a file may change, and different axes can generate different instances. Generate atomically (temporary file, validation, rename) so concurrent processes do not expose partial files.
+- `normal` -> `regular`
+- `semi` -> `semibold`
 
-Retain source path, source index, axis tuple, requested specification, actual resolved face and any substitutions. The output should be reproducible and diagnostics should make the resolution process visible:
+This normalization applies to weight request labels; it does not change literal
+family-name matching or derive numeric metadata from a font's descriptive style
+label. Resolve request aliases without changing preference order.
 
-```text
-Requested: Roboto Bold
-Resolved:  Roboto Variable
-Axes:      wght=700, wdth=100
-Generated: yes
-Cached:    <cache-directory>/<key>.ttf
-```
+Assuming the other first-choice criteria also match:
 
-## 9. PDF pipeline and subsetting
+- `weight: [semibold]` can match actual weight 580 with `HIGH` confidence.
+- `weight: [600, semibold]` can match 580 with `MODERATE` confidence, using the
+  second weight preference.
+- `weight: [600]` does not match 580 through the exact branch.
 
-Physical instancing is convenient for TySE's PDF-oriented pipeline, but it is conceptually separate from **font subsetting**.
+In every case the result reports the actual weight, including any fractional
+part. These are new-matcher semantics; the strict API remains unchanged.
 
-- **Instancing** fixes a location in the font's variation design space and materializes suitable outlines, metrics and layout data.
-- **Subsetting** eliminates glyphs and other data not needed in a particular PDF.
+### Remaining matching decisions
 
-Recommended initial pipeline:
+Decisions to discuss before implementing matching:
 
-```text
-variable source
-   -> static instance
-   -> TySE shaping and layout
-   -> collect actually used glyph IDs
-   -> subset static font
-   -> embed in PDF
-```
+- How weight/slant preferences interact with the agreed family match tiers.
+- When an approximation outside the listed alternatives is permitted.
+- How ties and provider preferences are handled deterministically.
 
-A PDF writer can, in principle, build a static subset directly from instantiated glyphs without generating a whole standalone font first. But producing a concrete reusable static font is a simpler architectural boundary for the first implementation.
+## Confidence and explanations
 
-Check font embedding permissions and licensing before storing, redistributing, or embedding derived fonts. Not all installed fonts grant the same rights.
+The new workflow has four match-confidence levels: `HIGH`, `MODERATE`, `LOW`
+and `NONE`. These summarize the selected match, not numerical probabilities or
+a proof of complete font validation. Confidence is returned with the result;
+the request does not carry a minimum-confidence threshold.
 
-## 10. Relationship to OpenType MATH
+The definition of `HIGH` and use of `MODERATE` for substring matches and later
+declared preferences are agreed. The remaining approximation behavior is still
+under discussion:
 
-TySE is separately considering support for OpenType `MATH` tables for mathematical typesetting. Pre-instancing allows the math parser and layout engine to operate mostly against resolved static font data instead of tracking variation coordinates in every calculation.
+| Confidence | Meaning |
+| --- | --- |
+| HIGH | Known metadata establishes every specified first preference, with an exact family-name match or known membership in a directly requested generic bucket. |
+| MODERATE | Known criteria are matched using a family-name substring or a later declared preference. |
+| LOW | Selection depends on an approximation or uncertain metadata. |
+| NONE | No acceptable candidate can be selected under the configured policy. |
 
-However, **test the chosen instancer's handling of math-specific data**, including device/VariationIndex-based measurements where present. Pre-instancing simplifies the consumer; it does not automatically guarantee that every MATH-related variation was resolved correctly.
+### HIGH: all specified first choices satisfied (agreed)
 
-## 11. Recommended implementation sequence
+The new matcher's exact branch satisfies the first preference of every specified
+criterion using known catalog metadata or targeted metadata reads:
 
-1. **Define the Go contracts and CLI output.** Separate discovery, resolution and preparation; specify exact-match, substitution and axis policies.
-2. **Implement deterministic matching.** Handle static faces, variable axes, source collection indices and useful diagnostics.
-3. **Wrap FontTools as the first instancer.** Pin the backend version; accept explicit coordinates; validate that the result is fully static.
-4. **Build a content-addressed cache.** Use source hashes, canonical axis tuples, backend version, atomic writes and provenance records.
-5. **Connect TySE.** Return prepared font paths/faces to the existing parser/shaper; defer subsetting until glyph usage is known.
-6. **Test against reference fonts.** Include TrueType `gvar` and CFF2 fonts; compare outline/metric and shaping behavior before/after instancing; exercise `opsz`, `wght`, `wdth`, and variable layout data.
-7. **Evaluate a pure-Go backend.** Only after the API and test corpus are stable, decide whether implementing or adopting an internal instancer provides enough benefit.
+- **Family:** a named family matches in full under the existing normalization
+  rules (NFC, collapsed Unicode whitespace and case folding, with punctuation
+  literal). Substring matches are `MODERATE`, not part of this exact branch.
+  If the first preference is a generic group, known membership in that group
+  satisfies the criterion.
+- **Weight:** a numeric request matches numerically, including fractions. A
+  label such as semibold matches the agreed bucket above, including request-label
+  aliases. The selected numeric weight remains unchanged.
+- **Slant and stretch:** match the requested values when specified.
+- **Explicit axes:** the requested coordinates are supported without clamping.
 
-## 12. Design decisions and remaining questions
+Unspecified criteria impose no additional restrictions in the new matcher.
+Missing metadata needed to establish one of these matches prevents `HIGH`.
+Unknown actual values are never filled from the request.
 
-**Recommended decisions**
+A first-choice bucket is a complete criterion in its own right. Its breadth does
+not reduce confidence when the font is known to satisfy it. For the README
+example, Helvetica at weight 400 receives `HIGH`; Helvetica semibold uses the
+second weight preference and receives `MODERATE`. A request containing only
+sans-serif and semibold can receive `HIGH` when both classifications are known.
+Using an equivalence bucket does not automatically mean a fallback was used.
 
-- Expose font preparation from the existing discovery library, with its own CLI.
-- Keep matching, resolution, instancing, and caching modular.
-- Return a concrete immutable font face/file plus provenance to TySE.
-- Use lazy, cache-backed instancing with a complete axis tuple.
-- Start with FontTools to reduce implementation risk.
-- Keep subsetting downstream of layout.
+Several fonts may satisfy the same first choices and each qualify for `HIGH`.
+Choosing among them is a separate tie-breaking policy. Loading, extraction and
+instancing are also separate from match confidence and can fail after selection.
+This definition applies only to the new matcher; the existing strict API keeps
+its exactness, ambiguity and unsupported-candidate rules unchanged.
 
-**Questions to settle during implementation**
+### Explanations and operational errors
 
-- What is the exact priority between a static exact face and an equivalent variable instance?
-- Should missing weights be clamped, synthesized, substituted, or rejected by default?
-- How should `opsz` be requested for different text sizes and cached?
-- What compatibility surface should the backend guarantee for TrueType, CFF2, advanced substitutions and MATH variation values?
-- Should generated fonts be exposed as files, in-memory byte slices, or both?
-- What licensing checks are expected in the CLI versus the PDF writer?
+Report the actual selected attributes and a short explanation, such as
+“Helvetica was available only in semibold; used the second weight preference.”
+Do not replace unknown attributes with requested ones.
+
+Confidence and errors answer different questions. A successfully searched catalog
+with no acceptable match can yield `NONE`; unreadable catalogs, failed downloads
+and failed instancing remain operational errors. Missing metadata may lower
+confidence or require targeted reading. An unsupported or unpreparable font
+cannot become a successfully obtained font merely by assigning it `LOW`.
+
+Confidence must not conceal operational failures or promise uniqueness after
+silently omitting troublesome candidates. Whether the new matcher can continue
+to a declared alternative after a failure, and how it reports that failure, is
+still to be defined. This does not alter existing strict rejection rules.
+
+## Obtaining one concrete font
+
+For an ordinary static font, load and retain its bytes or make a managed cache
+copy. For a collection, establish and extract the selected face; never silently
+take face zero. For a variable font, resolve the requested coordinates and
+produce a fully static instance.
+
+Unspecified axes initially use the font-defined defaults. Keep the requested
+properties distinct from the chosen coordinates, including an explicit optical
+size when supplied. Out-of-range coordinates, clamping and substitution need
+documented policy and an explanation; the precise policy remains open.
+
+FontTools remains the proposed first optional instancing backend. Its use is
+explicitly configured; discovery and ordinary static-font use require neither
+Python nor FontTools. The module stays pure Go, without cgo or a custom native
+helper. No automatic dependency installation is introduced.
+
+Validate backend support and static output with controlled fonts before claiming
+support for an input format. Instancing must produce consistent outlines,
+metrics and layout behavior; deleting variation tables is insufficient.
+Unsupported input or an unavailable backend produces a clear error. A native Go
+backend can be considered later without changing the user workflow.
+
+TySE receives retained bytes or a managed concrete file. An original file path
+alone does not promise immutable contents. TySE keeps the selected resource
+through layout and painting; PDF subsetting remains downstream. Its parser and
+renderer still determine which output formats they support.
+
+## Results, storage and provenance
+
+Keep the user-facing result small:
+
+- The selected or obtained font resource.
+- Actual family, numeric weight and slant, plus a face index/axis tuple when relevant.
+- Match confidence and a short explanation of alternatives or approximations.
+- Existing provider/source provenance and an optional confirmed local path.
+
+Read source bytes through retained IO. `Path()` keeps its filesystem-relative
+meaning; `LocalPath()` remains optional. Do not infer OS paths for virtual
+filesystems. Preserve Google Fonts download-cache provenance. Materialize bytes
+explicitly if a subprocess or an export needs a local file.
+
+Allow a configured shared cache or project-specific directory. Generated fonts
+belong in that storage, not in installed font directories. Content hashing is an
+internal cache tool: key generated results by the source bytes, face index,
+complete axis tuple, backend/version and relevant preparation options. Hash and
+process the same retained bytes, and publish completed outputs atomically.
+A source filename or family/style pair alone is not a sufficient instance key.
+
+Retain enough information to explain where a result came from and to reuse it.
+No public digest graph, observation log or per-property proof model is required.
+
+## Compatibility
+
+The existing strict API remains unchanged: `systemfont.FindStrict`,
+`FindLocalFontStrict`, `locate.NewStrictResolverPipeline`, `Request` and their
+match, ambiguity, error and cache behavior retain their current contracts.
+
+In particular, unsupported requested-family candidates continue to block strict
+selection, even alongside a supported exact alternative. Directory fallback
+cannot satisfy strict matching. The new confidence levels do not replace
+`MatchInfo`, redefine `IsExact` or make `HIGH` synonymous with strict success.
+Collection/variable-font preparation is introduced through the new workflow.
+
+The completed work recorded in [HANDOFFS.md](HANDOFFS.md) remains the foundation.
+This proposal does not claim that the new CLI or broader helper is implemented.
+
+## CLI scope
+
+The CLI should expose catalog management, finding from descriptor files,
+obtaining/caching/exporting concrete fonts, and explicit collection extraction
+or variable-font instancing. Library operations supply the implementation;
+the CLI adds input/output handling and useful human-readable or JSON reports.
+
+Choose command names and flags after the descriptor and result behavior is
+settled. Include cache/project-folder configuration and explicit catalog refresh.
+Google Fonts access, downloads and external instancing follow the caller's
+configured source/backend policy.
+
+## Implementation order
+
+1. Settle the remaining interactions between criteria, tie-breaking, provider
+   preferences and approximation rules using small concrete examples. Family
+   exact-then-substring order, generic buckets, weight buckets and aliases are
+   agreed. `HIGH` requires every specified first choice, including directly
+   requested buckets; family substring matches are `MODERATE`.
+2. Implement catalog-based matching and concise results, keeping the strict API
+   regression tests intact.
+3. Expose catalog management and find/obtain operations through a small CLI.
+4. Add collection extraction and the optional instancing backend, backed by a
+   cache and explicit support checks.
+5. Connect TySE to the obtained resource and validate real shaping/layout use.
+
+Use controlled catalogs and fonts for exact-then-substring preference order,
+generic membership and keyword/name collisions, weight labels, unknown metadata,
+ties, errors, Google cache behavior and retained IO. Test extraction and
+instancing separately, including output usability and source changes. Keep the
+ordinary suite offline; real external-backend tests should be opt-in. Preserve
+the full offline race and pure-Go checks as implementation develops.
 
 ## References
 
-- OpenType Font Variations overview: https://learn.microsoft.com/en-us/typography/opentype/spec/otvaroverview
-- OpenType `fvar`: https://learn.microsoft.com/en-us/typography/opentype/spec/fvar
-- OpenType `avar`: https://learn.microsoft.com/en-us/typography/opentype/spec/avar
-- OpenType `gvar`: https://learn.microsoft.com/en-us/typography/opentype/spec/gvar
-- OpenType `MATH`: https://learn.microsoft.com/en-us/typography/opentype/spec/math
-- FontTools instancer: https://fonttools.readthedocs.io/en/latest/varLib/instancer.html
-- FontTools repository: https://github.com/fonttools/fonttools
-- Go `go-sfnt`: https://github.com/seehuhn/go-sfnt
-- Go `textshape`: https://github.com/boxesandglue/textshape
+- [fontfind mission and existing APIs](../ReadMe.md)
+- [Existing handoff contracts and validation](HANDOFFS.md)
+- [Saved catalogs and exporters](../locate/systemfont/ReadMe.md)
+- [TySE font-loading design](../../tyse/doc/DESIGN.md)
+- [FontTools instancer documentation](https://fonttools.readthedocs.io/en/latest/varLib/instancer.html)
