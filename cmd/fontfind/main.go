@@ -64,7 +64,7 @@ func command(out, errOut io.Writer, host systemfont.IO, runner systemfont.Comman
 			}
 			return cli.ShowRootCommandHelp(c)
 		},
-		Commands: []*cli.Command{fontCommand("find", out, host, client, preparation), fontCommand("obtain", out, host, client, preparation), fontCommand("export", out, host, client, preparation), catalogCommand(out, host, runner, client), preparationCommand("inspect", out, preparation), preparationCommand("prepare", out, preparation)},
+		Commands: []*cli.Command{fontCommand("find", out, host, client, preparation), fontCommand("obtain", out, host, client, preparation), fontCommand("export", out, host, client, preparation), catalogCommand(out, host, runner, client), preparationCommand("inspect", out, preparation), preparationCommand("prepare", out, preparation), collectCommand(out, errOut, host, client, preparation)},
 	}
 }
 

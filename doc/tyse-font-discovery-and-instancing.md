@@ -1,6 +1,6 @@
 # fontfind: Find and Obtain Fonts for TySE
 
-**Status:** Saved-catalog matching, import/inspection/refresh, obtaining/export, managed caching, Google Fonts, targeted preparation and opt-in preparation-aware matching implemented in Go and CLI  
+**Status:** Saved-catalog matching, import/inspection/refresh, obtaining/export, managed caching, Google Fonts, targeted preparation, opt-in preparation-aware matching and project font collection during Hugo preparation implemented in Go and CLI  
 **Date:** 2026-12-06
 
 ## Purpose
@@ -8,10 +8,17 @@
 Follow the [README mission](../ReadMe.md#mission-statement):
 “I want to find and obtain a certain font.”
 
-fontfind manages catalogs, selects fonts from a few criteria, and obtains a
-single concrete static font that an application can load. It serves TySE through
-a Go library and provides the same capabilities through a CLI. Local fonts,
-collections, variable fonts and Google Fonts belong to this scope.
+fontfind manages catalogs, selects fonts from a few criteria, and obtains
+concrete static fonts that applications can load. It exposes these operations
+through a Go library and CLI. Local fonts, collections, variable fonts and
+Google Fonts belong to this scope.
+
+For TySE projects, discovery and obtaining belong in the preparation phase with
+Hugo. Hugo or the user supplies a font-requirements file; fontfind collects the
+declared fonts into the project's `fonts/` directory and generates a path-based
+style-to-font mapping beside the consolidated HTML/CSS input. TySE consumes the
+completed project files. This replaces the earlier direction of adding discovery
+to the TySE typesetting application's execution path.
 
 This revision replaces the earlier Observation/Evidence framework, generic
 per-field fact states, observation histories and public completeness/identity
@@ -26,12 +33,25 @@ implementation plan. The existing strict API remains unchanged.
 | Find | Interpret ordered preferences, search catalogs and select a candidate with a confidence level and explanation. |
 | Obtain | Read or download the selected resource, extract a collection face or instantiate a variable font when required, and load/cache the concrete result. |
 | Cache/export | Store fonts in a configured shared cache or project folder and return bytes or a confirmed local path. |
+| Collect project fonts (planned) | Resolve a requirements file, obtain all declared fonts into a project `fonts/` directory, and generate TySE's path-based mapping YAML. |
 
 The ordinary flow is:
 
 ```text
 descriptor -> catalog search -> ranked selection -> obtain concrete font
-                                                   -> TySE or exported file
+                                                   -> bytes, cache or exported file
+```
+
+The agreed TySE project flow is:
+
+```text
+Hugo/user -> consolidated HTML/CSS + font requirements
+                                      |
+                               fontfind collection
+                                      |
+                         project/fonts/ + project/fonts.yaml
+                                      |
+                                  TySE rendering
 ```
 
 Finding and obtaining remain separable so a CLI can explain a selection without
@@ -345,10 +365,12 @@ metrics and layout behavior; deleting variation tables is insufficient.
 Unsupported input or an unavailable backend produces a clear error. A native Go
 backend can be considered later without changing the user workflow.
 
-TySE receives retained bytes or a managed concrete file. An original file path
-alone does not promise immutable contents. TySE keeps the selected resource
-through layout and painting; PDF subsetting remains downstream. Its parser and
-renderer still determine which output formats they support.
+Library clients can receive retained bytes or a managed concrete file. In the
+agreed TySE project workflow, fontfind materializes project files during Hugo
+preparation and TySE loads those files through the generated mapping. An original
+file path alone does not promise immutable contents. TySE retains the loaded
+resources through layout and painting; PDF subsetting remains downstream. Its
+parser and renderer still determine which output formats they support.
 
 ## Results, storage and provenance
 
@@ -374,6 +396,369 @@ A source filename or family/style pair alone is not a sufficient instance key.
 Retain enough information to explain where a result came from and to reuse it.
 No public digest graph, observation log or per-property proof model is required.
 
+## Project font collection during Hugo preparation (implemented)
+
+Obtaining has three useful outcomes: access to owned binary data, a font stored
+in a managed local cache, or a font copied into a designated project directory.
+`Obtain`/`ObtainedFont.Bytes`, `Cache`, and individual `Export` already provide
+these building blocks. The `collection` package adds batch collection and mapping
+generation through a library operation and a thin CLI command.
+
+Hugo or the user supplies the consolidated HTML/CSS and an explicit requirements
+file. Collection resolves every declared default font, style rule and ordered
+coverage fallback. Each selection is obtained as a concrete static font, using
+the existing collection extraction and variable-font preparation facilities
+when enabled. Downloads and external instancing remain explicit capabilities
+controlled by the caller. A requirements file does not grant those capabilities.
+
+The CLI operation is `collect`:
+
+```sh
+fontfind collect --requirements font-requirements.yaml --output project/
+```
+
+The library API, CLI and publication contract are described below. Collection is
+a separate operation; existing single-font obtain/export contracts remain unchanged. The
+output is a directory of font files plus a mapping, for example:
+
+```text
+project/
+  document.html
+  fonts.yaml
+  fonts/
+    fontfind-<regular-sha256>.ttf
+    fontfind-<bold-sha256>.ttf
+    .fontfind-owned.json
+```
+
+The generated mapping uses TySE's existing schema:
+
+```yaml
+# Generated by fontfind collect.
+default: fonts/fontfind-<regular-sha256>.ttf
+rules:
+  - family: serif
+    weight: 700
+    slant: normal
+    path: fonts/fontfind-<bold-sha256>.ttf
+```
+
+The digest placeholders above stand for full SHA-256 values of the obtained
+bytes; actual filenames contain 64 lowercase hexadecimal digits. All generated
+font references are relative to the output mapping and point into the project's
+`fonts/` directory.
+The project is usable after relocation without the source machine's installed
+fonts or managed cache. Project files come from the obtained snapshots, including
+virtual source filesystems; no OS source path is inferred. Identical obtained
+bytes are stored once, with multiple mapping entries referring to that file.
+
+The requirements must distinguish document-style selectors from font search
+preferences. A rule for CSS `serif / 700 / normal` can select a font whose family
+or weight differs through declared preferences. The generated rule preserves
+the document selector and points to the selected concrete font; it does not
+replace selectors with actual font metadata. Match confidence, actual metadata,
+preparation details and provenance belong in the collection report, separate
+from TySE's path-only mapping. No new confidence threshold is added to matching.
+
+`default` is required; rules and coverage fallbacks retain their input order.
+All declared fonts are collected, including entries not used by a particular
+document. Fallback entries describe later glyph-coverage alternatives in TySE;
+they do not silently recover from failed discovery or obtaining. Fontfind uses
+the supplied requirements; Hugo owns producing them from its preparation inputs.
+
+Every required font must be ready before the new mapping is published. A failed
+run must leave an existing project mapping and its referenced fonts usable.
+Collection must not overwrite HTML/CSS inputs, source fonts or the requirements
+file. The publication and repeat-run rules below govern this operation; the
+existing no-overwrite `Export` API is not relaxed.
+
+### Requirements-file format (agreed)
+
+Use one YAML document with required `default` and optional ordered `rules` and
+`fallbacks` lists. Every source is an explicit object: the default, each fallback
+and each rule specifies exactly one of `path` or `find`. Bare path strings are
+not accepted as shorthand anywhere in the requirements format.
+
+```yaml
+default:
+  find:
+    name: ["Gentium Plus", serif]
+    weight: [regular]
+    slant: [upright]
+
+fallbacks:
+  - path: assets/NotoSansHebrew-Regular.ttf
+
+rules:
+  - family: serif
+    weight: 700
+    slant: normal
+    find:
+      name: ["Gentium Plus", serif]
+      weight: [bold, semibold]
+      slant: [upright]
+
+  - slant: italic
+    path: assets/Body-Italic.ttf
+```
+
+`path` is a nonempty explicit font path. Relative paths resolve beside the input
+requirements file. `find` contains the existing ordered descriptor fields
+`name`, `weight` and `slant`. `name` must be a nonempty list; literal-family
+objects such as `{family: "serif"}` retain their existing meaning. Numeric weight
+values, weight bucket labels, generic names and family matching retain the
+existing matching rules. Preference values use lists, including single choices.
+Omitted weight/slant criteria are unconstrained.
+
+Outer rule fields `family`, `weight` and `slant` select document styles with
+TySE's existing semantics: omitted family/slant and omitted or zero weight match
+any value; nonzero integer weights match exactly in 1..1000. Outer slant accepts
+`normal`, `italic` or `oblique`. Inner `find.slant` uses fontfind's `upright`,
+`italic` or `oblique`. Outer selectors never supply implicit search criteria or
+replace a font's actual metadata. Rules and coverage fallbacks keep their order.
+
+Optional per-font `face` and `axes` belong beside `path` or `find`, in the same
+source object. `face` is a nonnegative, zero-based index allowed only with an
+explicit `path`; it must be supplied for a collection, including index zero.
+With `find`, catalog discovery selects the face. `axes` maps axis tags to numeric
+coordinates and follows existing preparation validation and coordinate-selection
+rules. Omitted axes use font-defined defaults; explicit coordinates do not
+override incompatible search preferences. These settings describe the required
+font and do not authorize downloads or external backend execution.
+
+Catalog selection, download permission, cache configuration and the FontTools
+interpreter are caller/CLI options, outside the requirements file. Unknown
+fields, duplicate keys, multiple YAML documents, invalid field types and invalid
+source choices are errors. An entry cannot combine `path` and `find`, and a
+plain string cannot stand in for its source object.
+
+The requirements and resolved output mapping are separate files. The explicit
+source-object rule applies to requirements; generated `fonts.yaml` continues to
+use TySE's existing output schema shown above, with path strings for its default
+and fallbacks and a `path` field in each rule. Collection replaces source
+specifications with project-relative paths and preserves rule selectors and
+ordering. Preparation options and matching reports do not enter that mapping.
+TySE needs only the resolved mapping and the collected fonts.
+
+### Publication and repeat runs (agreed)
+
+Project font files are immutable. Publish `fonts.yaml` last, as the commit point
+for the new collection. A run that fails before that point preserves the prior
+mapping and every font it references.
+
+1. **Filenames and deduplication.** Store each concrete font as
+   `fonts/fontfind-<full-sha256>.ttf` or `.otf`, deriving the digest from the
+   obtained bytes and the extension from their actual format. Identical bytes
+   share one file across requirements; different bytes receive different names.
+   Family and style names belong in the collection report rather than filenames.
+
+2. **Resolution and reuse.** Each run resolves all requirements against the
+   currently configured catalogs and sources. The previous mapping does not pin
+   discovery. Reuse an existing project file only after checking that its
+   contents match the expected bytes. A corrupt or conflicting destination,
+   symlink or non-regular file is an error, never silently overwritten. Existing
+   download and preparation caches keep their current semantics. Generate the
+   mapping deterministically and do not rewrite it when unchanged; an unchanged
+   successful run preserves the output files' modification times.
+
+3. **Ownership.** Identify the generated mapping by the constant comment
+   `# Generated by fontfind collect.` Repeat runs may replace a recognized
+   generated mapping, but an unrelated existing `fonts.yaml` is an error. Keep
+   a small ownership inventory in `fonts/.fontfind-owned.json`, recording font
+   files created by collection and their content digests. Reusing an identical
+   pre-existing file does not establish ownership. This inventory supports safe
+   cleanup; TySE does not need it to render the project.
+
+4. **Publication sequence.** Validate requirements and destination constraints;
+   resolve, obtain and prepare every required font; stage complete font files
+   and the deterministic mapping; publish new fonts without overwrite; persist
+   ownership conservatively; then replace `fonts.yaml` through a same-directory
+   rename. The inventory must retain prior ownership as well as newly created
+   files, including files still referenced by the previous mapping. Before the
+   mapping commit, a failure may leave complete unreferenced fonts but must not
+   leave the old mapping referring to partial or removed files. Retain files
+   when ownership cannot be established. Mapping replacement follows the
+   existing catalog-publication platform guarantees: no delete-then-rename
+   fallback and no promise of cross-platform crash durability.
+
+5. **Cleanup and pruning.** Normal runs remove their temporary files and retain
+   older fonts. This allows a typesetter that already read the previous mapping
+   to finish using it. Explicit `--prune`, only after successful collection, may
+   remove obsolete files that are recorded as collector-owned, absent from the
+   current mapping and still match their recorded content. Unknown files and
+   shared caches are untouched; uncertain ownership means retention. Pruning
+   verifies the entire regular file with a fixed-size streaming digest, including
+   large static project fonts accepted without a managed cache. It does not
+   inherit the managed cache's 64 MiB limit. Cancellation stops verification
+   before deletion; unreadable, changed and non-regular files are retained.
+   Pruning requires a quiet project: no typesetting process or other saved mapping may
+   still depend on the older fonts. Retain enough inventory information to
+   retry cleanup safely after an interruption.
+
+6. **Concurrency and late failures.** Permit only one collection/prune operation
+   at a time per project; competing invocations receive a clear busy error.
+   An interrupted lock requires explicit recovery, never automatic stealing.
+   Once the mapping has been published, cancellation or a cleanup/reporting
+   failure does not roll it back. The result must distinguish completed
+   publication from a subsequent error, so callers know the new project mapping
+   is usable even when the operation reports a late failure.
+
+### Collection acceptance and compatibility
+
+Controlled acceptance tests cover multi-font requests, selector and order
+preservation, shared outputs for identical bytes, relocation, retained virtual IO,
+explicit download/backend capabilities, collection extraction and instancing,
+reported confidence/provenance, failure before mapping publication and repeat
+runs preserving an existing usable project. The generated mapping must be
+consumable by TySE's current loader. Requirements tests cover explicit
+source objects, rejection of scalar-path shorthand and mixed/missing sources,
+relative input paths, independent selectors/preferences, per-font face/axis
+settings, unknown/duplicate fields and single-document YAML validation.
+
+Publication tests cover full content-based filenames and format extensions,
+byte-verified reuse, changed source bytes, corrupt/conflicting destinations,
+symlinks and non-regular files, deterministic mappings and unchanged modification
+times. They distinguish collector-created files from reused unmanaged files,
+reject an unrelated existing mapping, and protect requirements, source fonts and
+HTML/CSS inputs. Inject failures and cancellation around staging, font
+publication, inventory persistence, mapping replacement and cleanup; verify that
+the previous project stays usable before commit and that late errors report
+completed publication. Cover conservative inventories after interruption,
+retention by default, pruning only obsolete owned and unchanged files after a
+successful collection, unrelated/shared-cache preservation, concurrent busy
+errors and explicit stale-lock recovery. Tests use synthetic catalogs/fonts and
+injected IO/HTTP/backends, keeping the ordinary suite offline.
+
+The module remains pure Go. This workflow introduces no cgo or custom native
+helper, and it leaves the strict API, strict unsupported-candidate rejection and
+host-based unverified directory fallback unchanged. TySE continues to own
+shaping, coverage fallback, layout, rendering and subsetting.
+
+### Collection library API and CLI (implemented)
+
+The new `github.com/npillmayer/fontfind/collection` package composes existing
+matching, obtaining, preparation and cache operations. It does not import CLI
+types or change strict resolution. Its entry points are:
+
+```go
+func LoadRequirements(ctx context.Context, filename string,
+    host systemfont.IO) (Requirements, error)
+
+func Collect(ctx context.Context, requirements Requirements,
+    options Options, host systemfont.IO) (Result, error)
+```
+
+`LoadRequirements` reads and validates YAML without opening fonts or performing
+discovery. `Requirements` contains `Default Source`, `Fallbacks []Source` and
+`Rules []Rule`, plus `Filename` and `BaseDir` for input protection and relative
+paths. A `Source` has exactly one `Path string` or `Find *matching.Request`, with
+optional `Face *int` and `Axes map[string]float64`. `Rule` contains its independent
+`Family`, integer `Weight` and CSS `Slant` selectors plus `Source`. Applications
+can construct these values directly; relative sources require a base directory.
+Collection validates programmatically constructed requirements too.
+
+Nil IO uses OS reads. Injected IO controls requirements, catalogs and selected
+font resources; publication uses the host filesystem. Input locations retain
+their filesystem meaning, and a virtual location never implies a local path.
+Only explicit `LocalPathFS` capabilities supply OS identities for alias checks.
+Requirements parsing uses the pure-Go `gopkg.in/yaml.v3` v3.0.1 dependency, one
+document, string mapping keys and exact field names. YAML aliases and merge keys
+are rejected rather than expanded. Requirements and generated metadata are
+limited to 4 MiB each, with nesting limited to 64 levels.
+
+`Options` contains:
+
+| Field | Contract |
+| --- | --- |
+| `OutputDir string` | Required project directory; created as needed. |
+| `Catalogs systemfont.MatchOptions` | Existing saved-catalog/app-key and generic membership selection, used by `find` requirements. Explicit paths need no catalog. |
+| `Prepare bool` | Opt into targeted collection extraction and variable preparation; required for per-source face/axis settings. |
+| `FontTools *fontfind.FontToolsBackend` | Explicit interpreter/runner for supported variable instancing; requires `Prepare`. |
+| `Cache *fontfind.Cache` | Optional managed caching for local/prepared results; required for Google Fonts, including offline reuse. |
+| `Download googlefont.DownloadOptions` | Existing explicit download permission and optional HTTP client; permission defaults to false. |
+| `Prune bool` | Apply the agreed cleanup rules after successful collection; caller guarantees a quiet project. |
+
+`Result.Publication` is `NotPublished` (`not-published`), `Published` (`published`)
+or `Unchanged` (`unchanged`). `MappingPath` is the absolute project mapping path.
+`Entries` report each requirement in default/fallback/rule order, identifying it
+as `default`, `fallbacks[0]`, `rules[0]`, and so on. Entries include the
+project-relative font path, original source and concrete resource provenance,
+optional preparation details and cache location/hit. Only discovered selections
+have `Match` confidence, actual metadata and explanation; explicit paths have a
+nil match. Unknown actual fields remain nil/JSON null. `Created`, `Reused` and
+`Pruned` list unique project-relative font files, independent of how many entries
+share them. Partial reports before commit are diagnostic, not usable mappings.
+
+A result remains meaningful alongside an error: published or unchanged means
+the complete mapping is usable despite a subsequent cleanup failure. Mapping
+publication is never rolled back. `ErrNoMatch` identifies the failing requirement;
+`ErrBusy` identifies a competing project writer. Cancellation is checked between
+synchronous operations. Late cancellation without requested pruning does not
+undo a successful commit.
+
+The per-project lock is the empty `.fontfind-collect.lock` directory in the
+canonical project root. Writers acquire it exclusively and remove it on return.
+After interruption, an operator confirms there is no active collection and
+explicitly removes that empty directory before retrying. There is no automatic
+lock stealing. Callers must not concurrently rename or mutate the project.
+
+The CLI uses `--requirements FILE` and `--output DIRECTORY`, both required, plus
+the existing catalog/app-key/generics, preparation/backend, cache/download,
+timeout and JSON flags, and `--prune`. Face indices, axes and preferences belong
+to individual requirements; there are no global descriptor/preference/face/axis
+overrides. The default two-minute timeout covers the whole collection. A Google
+catalog enables a managed cache automatically (using the default cache unless
+configured); explicit cache flags also enable caching. Catalog refresh remains
+a separate explicit command. Text reports display actual family, numeric weight
+and slant separately for the selected match and prepared result, with unknown
+fields explicitly marked as unknown. An explicit path does not acquire a
+fabricated match or confidence. Text and JSON reports remain separate from the
+TySE YAML mapping; `--json` writes the report to stdout, not into the project.
+
+Successful publication or unchanged output exits 0, an unmatched requirement
+without an accompanying operational failure exits 1 with its identity on stderr,
+and validation/operational errors exit 2. A cleanup failure joined to a no-match
+error retains both causes and exits 2; failure to write the no-match diagnostic
+also exits 2. No success report is emitted before completion. A post-commit operation or report
+failure identifies the usable mapping and exits 2. Google HTTP and FontTools
+execution are injected in controlled tests; neither live services nor installed
+fonts/backends are needed. Tests decode generated YAML against TySE's existing
+path-only schema with unknown-field rejection and reopen every project font.
+
+#### Project collection review corrections (2026-12-06)
+
+Follow-up review found three gaps: accepted uncached fonts larger than 64 MiB
+could never be pruned, a no-match error joined with a lock-cleanup failure was
+misclassified as exit 1, and text reports omitted actual font metadata. These
+are corrected without changing supported font sizes, matching policy, the
+strict API, JSON report fields or the TySE mapping schema.
+
+Pruning now computes SHA-256 over the full file using a 32 KiB buffer, with
+cancellation checks between reads and before deletion. The CLI classifies the
+complete wrapped/joined error tree, so only a pure no-match outcome becomes
+exit 1. Text reports identify actual selected and prepared families, weights
+and slants independently, preserving unknown fields and the absence of a match
+for explicit paths. The implementation uses only Go's standard library in
+addition to the module's existing dependencies.
+
+Permanent controlled regressions reproduce all three original failures. They
+collect a 64 MiB + 1 byte static font, retain it after a change past the former
+read limit, and prune it after restoring its original content. Additional tests
+cover complete reads ending with data plus EOF, read failures and cancellation;
+no-match plus failed lock removal, nested/joined operational causes and failed
+diagnostic output; substring selections, explicit prepared faces, distinct
+selected/prepared metadata and unknown values in text reports.
+
+Validation completed on 2026-12-06: the new permanent regressions first reproduced
+the three review findings, then passed with the corrections. The full offline
+race suite and full offline `CGO_ENABLED=0` suite both passed with these tests.
+Both runs clear `GOOGLE_FONTS_API_KEY` and `FONTFIND_TEST_FONTTOOLS_PYTHON`, skip
+only the live `TestResolveGoogleFont`, and use `-count=1 -timeout=90s`. Existing
+consumer-schema tests decode independently of the mapping encoder types and
+reopen the font paths taken from that YAML. No live Google requests, native
+exporters or real FontTools process were needed. No dependencies were added;
+the existing strict tests remain unchanged and pass in both full suites.
+
 ## Compatibility
 
 The existing strict API remains unchanged: `systemfont.FindStrict`,
@@ -391,8 +776,10 @@ The supplied-entry matching operation, saved-catalog adapters and static-font
 obtaining/export are implemented, including `fontfind find`, `obtain` and `export`.
 Explicit catalog refresh, managed caching and Google Fonts integration are also
 implemented. Targeted collection extraction and TrueType instancing are also
-implemented, including opt-in preparation-aware catalog selection. Further
-catalog/cache management and additional outline formats remain planned.
+implemented, including opt-in preparation-aware catalog selection. Catalog import
+and inspection are implemented as well. Project font collection is implemented;
+cache lifecycle operations and additional outline formats remain future
+extensions.
 
 ## CLI scope
 
@@ -402,16 +789,22 @@ and TySE-facing API remain independent of command-line parsing. The first CLI
 increment uses v3.14.0, pinned in `go.mod`.
 
 The CLI should expose catalog management, finding from descriptor files,
-obtaining/caching/exporting concrete fonts, and explicit collection extraction
-or variable-font instancing. Library operations supply the implementation;
-the CLI adds input/output handling and useful human-readable or JSON reports.
+obtaining/caching/exporting concrete fonts, explicit collection extraction
+or variable-font instancing, and project font collection. Library operations
+supply the implementation; the CLI adds input/output handling and useful
+human-readable or JSON reports.
 
 `fontfind find`, `obtain` and `export` share descriptor-file input, preference flags
 and text/JSON output as documented below. `fontfind catalog refresh` explicitly
 regenerates one installed-font catalog or fetches a Google metadata catalog.
 `--catalog google:FILE` enables Google matching explicitly. Obtaining/export can
 use a configured managed cache; `--download` allows a selected Google cache miss
-to use the network. External instancing will follow the caller's backend policy.
+to use the network.
+
+`fontfind catalog import` and `catalog inspect` manage saved metadata without
+executing exporters. External instancing already follows the caller's explicit
+backend policy. The `fontfind collect` command composes the existing
+library operations for Hugo project preparation and emits a resolved font mapping.
 
 ## Implementation sequence (agreed)
 
@@ -437,19 +830,26 @@ only as needed by the working operation and its tests.
    exercising the CLI.
 4. **Add obtaining, caching and catalog refresh (implemented).** Loading/exporting
    ordinary static fonts, explicit catalog refresh, managed cache configuration
-   and Google Fonts integration are implemented. Further catalog inspection and
-   cache lifecycle operations can extend these APIs separately.
+   and Google Fonts integration are implemented. Catalog import and inspection
+   are implemented too; cache lifecycle operations remain a separate extension.
 5. **Add targeted collection extraction and variable-font instancing (implemented).**
    Explicit resource inspection/preparation, the optional FontTools backend,
    controlled support checks and preparation caching are implemented. Opt-in
    catalog selection of preparable faces/designs now uses the rules below;
    existing matching continues to admit supported static resources.
+6. **Add project font collection for Hugo preparation (implemented).** Use the agreed
+   explicit requirements-file format for batch resolution/obtaining, project
+   font storage and generation of TySE's path-based mapping, following the agreed
+   publication, reuse, ownership and pruning contract. The collection library
+   API and thin `collect` CLI are implemented and covered by controlled fonts,
+   IO, helpers and publication failures against TySE's current mapping contract;
+   no discovery integration in the typesetting application is required.
 
 The first deliverable is implemented: find a static font from a saved catalog using ordered
 preferences and return its resource, actual attributes, confidence and explanation
-through both Go and the CLI. TySE can begin using that library operation without
-waiting for collection or variable-font support, then consume the obtaining
-extensions as they become available.
+through both Go and the CLI. These implemented operations are now the building
+blocks for Hugo-stage project collection. TySE will consume the completed font
+directory and path mapping rather than resolve requirements during typesetting.
 
 Keep the existing strict API and its regression tests unchanged throughout.
 The CLI must not implement a second copy of matching policy, and public type
