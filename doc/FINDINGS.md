@@ -47,7 +47,7 @@ unsuccessful lookup status. Catalog duplicates surface ambiguity, and collection
 variable fonts and unsupported formats are explicit failures. Catalog freshness,
 byte-version retention and application acceptance remain client responsibilities.
 See [HANDOFFS.md](HANDOFFS.md#fontfind-01-verified-installed-font-matches) and the
-[systemfont guide](../locate/systemfont/ReadMe.md) for export and selection policy.
+[systemfont guide](../locate/systemfont/README.md) for export and selection policy.
 Google and embedded legacy APIs remain byte-discovery providers; this increment
 does not add strict matching for those sources.
 

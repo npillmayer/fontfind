@@ -1,4 +1,11 @@
-// Command fontfind finds, obtains and exports fonts, and manages saved catalogs.
+// Command fontfind matches saved font catalogs, obtains and exports static fonts,
+// and collects project fonts with a TySE mapping. Catalog refresh/import,
+// targeted inspection and explicit collection/variable preparation are separate
+// subcommands. Run "fontfind --help" or "fontfind <command> --help" for usage.
+//
+// Matching does not refresh catalogs or download fonts. Google cache misses need
+// --download, and variable preparation needs an explicit --fonttools-python.
+// Exit codes are 0 for success, 1 for no match, and 2 for operational/usage errors.
 package main
 
 import (

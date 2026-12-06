@@ -13,11 +13,12 @@ func tracer() tracing.Trace {
 	return tracing.Select("fontfind")
 }
 
-// Use this as an IO parameter if you do not want to provide any and to
-// rely on normal OS behaviour.
+// USE_SYSTEM_IO is a nil IO value selecting OS-backed defaults. Passing nil
+// directly has the same effect; changing this variable does not change defaults.
 var USE_SYSTEM_IO IO = nil
 
-// Find creates a FontLocator for Google Fonts using default host I/O.
+// Find creates a legacy FontLocator combining online discovery and download.
+// For saved catalogs and explicit download permission, use CatalogEntries and Obtain.
 // hostio may be nil (USE_SYSTEM_IO) to use the OS-backed default implementation.
 // Each locator initializes its own directory once, retaining initialization
 // errors too. Create a new locator to retry or change configuration. Do not mutate

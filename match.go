@@ -33,9 +33,11 @@ func Matches(fontfilename, pattern string, style font.Style, weight font.Weight)
 	return false
 }
 
-// MatchConfidence is a type for expressing the confidence level of font matching.
+// MatchConfidence scores legacy filename/variant heuristics. It does not verify
+// catalog metadata and is separate from matching.Confidence and MatchQuality.
 type MatchConfidence int
 
+// Legacy heuristic scores are ordered from no agreement to a perfect text match.
 const (
 	NoConfidence      MatchConfidence = 0
 	LowConfidence     MatchConfidence = 2
@@ -46,7 +48,8 @@ const (
 // ClosestMatch scans a list of font descriptors and returns the closest match
 // for a given set of parameters.
 //
-// If no variant matches, returns `NoConfidence`.
+// Pattern is a case-insensitive regular expression. An invalid expression or no
+// matching variant returns NoConfidence. Ties keep the first supplied variant.
 func ClosestMatch(fdescs []FontVariantsLocation, pattern string, style font.Style,
 	weight font.Weight) (match FontVariantsLocation, variant string, confidence MatchConfidence) {
 	//

@@ -1,39 +1,41 @@
 # fallbackfont
 
-## Purpose
-
-`fallbackfont` resolves fonts from embedded package assets. As we are in a Go eco-sytem,
-these are the
-[Go fonts](https://go.dev/blog/go-fonts),
-packaged and embedded (in OTF format).
-
-It also contains the default packaged fallback (`Go-Regular.otf`).
-`Find` and `FindFallbackFont` search for a matching filename, style, and weight;
-they return an error when no match exists. This lets the pipeline continue to
-later providers. If all providers miss, the pipeline returns its registry's
-fallback together with a lookup error, without caching it as a successful match.
-
-Use `Default()` or `fontfind.FallbackFont()` to request the packaged default
-directly, without a name search.
-
-## API
-
-- `Find() locate.FontLocator`
-- `Default() (fontfind.ScalableFont, error)`
-- `FindFallbackFont(pattern, style, weight) (fontfind.ScalableFont, error)`
-
-## Example Applications
-
-### 1. Use as final resolver in a chain
+## Read the packaged default
 
 ```go
-fallbackSearcher := fallbackfont.Find()
-sf, err := locate.ResolveFontLoc(desc, system, google, fallbackSearcher).Font()
+package main
+
+import (
+    "fmt"
+    "log"
+
+    "github.com/npillmayer/fontfind/locate/fallbackfont"
+)
+
+func main() {
+    source, err := fallbackfont.Default()
+    if err != nil {
+        log.Fatal(err)
+    }
+    data, err := source.ReadFontData()
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(source.Name, len(data))
+}
 ```
 
-### 2. Access default fallback directly
+The embedded default is `Go-Regular.otf`. Use `fontfind.FallbackFont()` when only
+the root package is needed. Neither call requires a font installation or network.
+Embedded fonts have no local OS path; obtain and export them to create one.
 
-```go
-sf, err := fallbackfont.Default()
-data, err := sf.ReadFontData()
-```
+## Search the embedded set
+
+Use `fallbackfont.Find()` as a legacy `locate.FontLocator`, or call
+`FindFallbackFont("Go-Regular", fontfind.StyleNormal, fontfind.WeightNormal)`
+directly. Matching uses filename and style/weight heuristics. A miss returns an
+error so later providers can run. To choose the default without a search, call
+`Default()` explicitly.
+
+See the [resolver example](../README.md#use-legacy-providers) for a complete
+pipeline. Embedded fallback metadata does not satisfy strict catalog matching.

@@ -20,28 +20,44 @@ import (
 // for offline reuse. Prepare opts into targeted extraction/instancing; FontTools
 // additionally grants external execution. No catalog refresh or scan is performed.
 type Options struct {
+	// OutputDir is the required host project directory; it is created if absent.
 	OutputDir string
-	Catalogs  systemfont.MatchOptions
-	Prepare   bool
+	// Catalogs configures only sources using Find; explicit paths need no catalog.
+	Catalogs systemfont.MatchOptions
+	// Prepare admits collection extraction and variable-font instancing.
+	Prepare bool
+	// FontTools supplies the explicit interpreter for variable preparation.
 	FontTools *fontfind.FontToolsBackend
-	Cache     *fontfind.Cache
-	Download  googlefont.DownloadOptions
+	// Cache optionally persists obtained/prepared bytes outside the project.
+	Cache *fontfind.Cache
+	// Download grants Google network access only when AllowDownload is true.
+	Download googlefont.DownloadOptions
 	// Prune requires a quiet project: no readers or saved older mappings may
 	// still depend on obsolete owned files. Ordinary runs retain those files.
 	Prune bool
 }
 
+// Publication reports whether the complete project mapping is usable after a
+// call, independently of any later cleanup error.
 type Publication string
 
 const (
+	// NotPublished means this call did not establish a complete mapping. Any
+	// previous mapping remains available; complete unreferenced fonts may remain.
 	NotPublished Publication = "not-published"
-	Published    Publication = "published"
-	Unchanged    Publication = "unchanged"
+	// Published means this call replaced fonts.yaml with a complete mapping.
+	Published Publication = "published"
+	// Unchanged means the complete mapping was verified and required no rewrite.
+	Unchanged Publication = "unchanged"
 )
 
 var (
+	// ErrNoMatch identifies an unsatisfied Find requirement. Other operational
+	// errors may be joined with it; inspect the full error before reporting a miss.
 	ErrNoMatch = errors.New("collection requirement has no matching font")
-	ErrBusy    = errors.New("project collection is busy")
+	// ErrBusy means the project lock already exists. Interrupted locks require
+	// explicit removal after the caller has confirmed that no collection is active.
+	ErrBusy = errors.New("project collection is busy")
 )
 
 // Result is meaningful even alongside an error. Published/Unchanged means the
@@ -75,18 +91,28 @@ type Actual struct {
 	Weight *float64        `json:"weight"`
 	Slant  *fontfind.Slant `json:"slant"`
 }
+
+// Selection reports catalog matching independently of subsequent preparation.
 type Selection struct {
 	Actual      Actual              `json:"actual"`
 	Confidence  matching.Confidence `json:"confidence"`
 	Explanation string              `json:"explanation"`
 }
+
+// Preparation reports concrete output metadata, a zero-based source face and
+// the complete axis tuple. Its Actual may differ from the selected catalog data.
 type Preparation struct {
 	Actual  Actual                    `json:"actual"`
 	Face    int                       `json:"face"`
 	Axes    []fontfind.AxisCoordinate `json:"axes,omitempty"`
 	Backend string                    `json:"backend"`
 }
+
+// Entry reports one requirement. Source is the original resource; Resource is
+// its obtained/prepared storage. Path is the project-relative published font.
+// Several requirements may share Path when their output bytes are identical.
 type Entry struct {
+	// Requirement is "default", "fallbacks[N]" or "rules[N]", with zero-based N.
 	Requirement string   `json:"requirement"`
 	Path        string   `json:"path"`
 	Source      Resource `json:"source"`
@@ -95,7 +121,8 @@ type Entry struct {
 	Match       *Selection   `json:"match"`
 	Preparation *Preparation `json:"preparation,omitempty"`
 	CachePath   string       `json:"cache_path,omitempty"`
-	CacheHit    *bool        `json:"cache_hit,omitempty"`
+	// CacheHit is nil when no managed cache was used.
+	CacheHit *bool `json:"cache_hit,omitempty"`
 }
 
 func actual(a fontfind.Attributes) Actual {

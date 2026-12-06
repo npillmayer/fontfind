@@ -12,8 +12,10 @@ import (
 )
 
 // ObtainedFont retains the bytes of one ordinary static SFNT font. Use Obtain
-// or Prepare to construct it. Its byte snapshot is independent of later source changes;
-// Source describes the original resource, not immutable source storage.
+// or Prepare to construct it. Its byte snapshot is independent of later source
+// changes. Source describes the original resource after Obtain, the concrete
+// output after Prepare, or the managed file after Cache.Store. Reading that
+// resource again can observe changed bytes; use Bytes for the retained snapshot.
 // Methods may be called concurrently. Copying an ObtainedFont shares only its
 // immutable snapshot; Bytes returns a separate copy for the caller to own.
 type ObtainedFont struct {

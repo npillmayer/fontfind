@@ -9,7 +9,8 @@ import (
 	xfont "golang.org/x/image/font"
 )
 
-// Registry caches resolved scalable fonts by normalized name.
+// Registry caches resolved resources by opaque request keys. Construct it with
+// New; the zero value is not initialized for writes. Methods lock internally.
 type Registry struct {
 	sync.Mutex
 	fonts map[string]fontfind.ScalableFont
@@ -48,8 +49,6 @@ func (fr *Registry) StoreFont(normalizedName string, f fontfind.ScalableFont) {
 	}
 	fr.Lock()
 	defer fr.Unlock()
-	//style, weight := GuessStyleAndWeight(f.Fontname)
-	//fname := NormalizeFontname(f.Fontname, style, weight)
 	if _, ok := fr.fonts[normalizedName]; !ok {
 		tracer().Debugf("registry stores font %s as %s", f.Name, normalizedName)
 		fr.fonts[normalizedName] = f

@@ -17,6 +17,10 @@ type StrictResolverPipeline struct {
 	resolvers []StrictFontLocator
 }
 
+// NewStrictResolverPipeline constructs an asynchronous exact-match resolver.
+// Nil reg selects the global registry. Providers are tried in order, and cached
+// fonts are accepted only when their MatchInfo verifies the requested attributes.
+// Use a fresh registry when changing the provider configuration or order.
 func NewStrictResolverPipeline(reg FontRegistry, resolvers ...StrictFontLocator) StrictResolverPipeline {
 	if reg == nil {
 		reg = fontregistry.GlobalRegistry()

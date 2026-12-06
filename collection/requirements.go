@@ -1,5 +1,16 @@
-// Package collection gathers concrete fonts and publishes a portable TySE
-// project mapping. It is separate from fontfind's strict resolvers.
+// Package collection gathers concrete fonts during project preparation and
+// publishes a portable TySE fonts.yaml mapping with a project fonts directory.
+//
+// LoadRequirements reads explicit path/find source objects from YAML. Collect
+// resolves every source, obtains or prepares its bytes and publishes the mapping
+// after its fonts are in place. Catalogs, downloads, caching and helper execution
+// are caller capabilities supplied through Options, not requirements-file policy.
+//
+// Normal repeat runs verify and reuse identical files and retain obsolete ones.
+// Prune removes only unchanged, previously owned fonts after publication; use it
+// when no reader needs an older mapping. Inspect Result.Publication even on error:
+// a usable mapping can accompany a later cleanup failure. Source reads may use
+// injected IO, but project publication always writes to the host filesystem.
 package collection
 
 import (
@@ -39,7 +50,8 @@ type Rule struct {
 	Source Source
 }
 
-// Requirements is the validated input model. Programmatic callers supply BaseDir
+// Requirements is the input model, validated by LoadRequirements and Collect.
+// Programmatic callers supply BaseDir
 // for relative paths. Filename is the optional input location interpreted by IO;
 // it is also protected from replacement. LoadRequirements sets both fields.
 // Callers must not mutate requirements, options or IO during collection.

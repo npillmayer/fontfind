@@ -1,91 +1,100 @@
 # googlefont
 
-## Purpose
+## Save metadata, then obtain a selected font
 
-`googlefont` resolves fonts via the Google Fonts directory API and caches downloaded files locally.
+Set `GOOGLE_FONTS_API_KEY` before refreshing the catalog:
 
-## Saved catalogs and managed obtaining
-
-The new workflow separates offline selection from explicit network access:
-
-- `FetchCatalog(ctx, apiKey, client)` fetches validated Developer API JSON, without font downloads.
-- `ValidateCatalog(data)` checks saved JSON and counts variant entries.
-- `CatalogEntries(ctx, data, request, generics)` supplies scoped static entries for `matching.Match`, without network IO.
-- `Obtain(ctx, selected, cache, DownloadOptions)` obtains a remote selection using `fontfind.Cache`; a miss requires `AllowDownload`.
-
-Use `systemfont.RefreshCatalog` with `ProviderGoogleFonts` to publish a fetched
-catalog, and `systemfont.MatchCatalogs` to combine it with installed catalogs.
-Google sources must be explicit. The CLI exposes them as `--catalog google:FILE`,
-`catalog refresh --provider google`, and `obtain`/`export --download`.
-Only catalog refresh requires a Google API key. The CLI reads
-`GOOGLE_FONTS_API_KEY`; the library takes it explicitly. Custom HTTP clients allow
-controlled testing; nil clients have a two-minute timeout.
-
-The default API supplies static TTF variants. Numeric variants and italic suffixes
-determine weight/slant; catalog categories or explicit generic assignments supply
-classification. Unsupported candidates in the requested family remain errors.
-Missing/other categories remain unknown. A selection has source `remote`, no local
-path and no implicit download on `ReadFontData`; it returns `ErrDownloadRequired`.
-
-Managed obtaining checks a URL/version reference first, downloads only on an
-explicitly allowed miss, validates static bytes, then publishes immutable cache
-objects and references. HTTP Google font URLs are upgraded to HTTPS on the exact
-Google font host. Cache hits verify content and font support without HTTP, with
-source `download-cache`, original URL provenance and a confirmed local path.
-Corrupt entries are errors rather than automatic repair requests. This store is
-separate from the legacy cache below. See the
-[complete contract and controlled tests](../../doc/tyse-font-discovery-and-instancing.md#managed-caching-and-google-fonts-implemented).
-
-## API
-
-The following legacy APIs retain their existing combined discovery/download behavior.
-
-Each `Find` locator owns its directory cache, including initialization errors.
-Reuse it for repeated requests and create a new locator to retry initialization
-or change configuration. Keep configuration immutable during use and supply
-concurrency-safe custom I/O when sharing a locator. Direct `FindGoogleFont` and
-`ListGoogleFonts` calls initialize independently each time. Disk cache paths can
-still be shared: separate locators or registries do not isolate downloaded files.
-`ListGoogleFonts` respects the configured trace level.
-
-- `type IO` (env/http/fs abstraction)
-- `Find(conf, io) locate.FontLocator`
-- `FindGoogleFont(conf, pattern, style, weight) (fontfind.ScalableFont, error)`
-- `ListGoogleFonts(conf, pattern)`
-- `SimpleConfig(appkey) schuko.Configuration`
-
-Configuration note:
-
-Live API usage requires a Google web-fonts API key, either
-  - under key `google-fonts-api-key` in configuration `conf`, or
-  - `GOOGLE_FONTS_API_KEY` set to a valid API key
-
-## Example: Resolve and cache a Google font
-
-Clients must provide an application shortname. This shortname is used to
-find/create the cache directory for downloaded font files.
-For `appkey` equal to *myapp*, cached fonts are located under
-`os.UserCacheDir()/myapp/fonts/<family-first-letter>/`. Setting `fonts-cache-dir`
-overrides that base directory; the family-letter subdirectory is still appended.
-(See package os: 
-[os.UserCacheDir](https://pkg.go.dev/os#UserCacheDir))
-
-```go
-conf := googlefont.SimpleConfig("myapp") // provide your application shortname
-resolver := googlefont.Find(conf, nil)
-sf, err := locate.ResolveFontLoc(desc, resolver).Font()
+```sh
+fontfind catalog refresh --provider google --output catalogs/google.json
+fontfind find --catalog google:catalogs/google.json --family Roboto \
+  --weight 400 --slant upright --json
+fontfind obtain --catalog google:catalogs/google.json --family Roboto \
+  --weight 400 --slant upright --cache-app-key myapp --download --json
 ```
 
-`sf.Path()` remains the cache-relative filename, such as
-`Anonymous Pro-regular.ttf`. With system IO, `sf.LocalPath()` separately supplies
-the absolute cached-file path, on both fresh downloads and existing-file hits.
-`sf.Provenance()` reports provider `google-fonts`, source `download-cache` and the
-selected variant's download URL as `Origin`. Registry hits retain this information.
+Subsequent obtaining can omit `--download` and work offline from the same cache.
+An API key is needed only for catalog refresh. To export, use `export` in place
+of `obtain`, create the parent directory and add `--output project/fonts/body.ttf`.
+The destination must be new.
 
-Virtual or opaque custom caches still report Google Fonts/cache provenance but
-have no local path. Custom `IO.DirFS` results can explicitly provide a known OS
-mapping through `fontfind.LocalPathFS`; `fontfind.LocalDirFS` is available for
-OS-backed caches. Absolute cache directory strings and same-named host files do
-not establish that mapping. Provenance getters perform no requests, filesystem
-access, downloads or copies. A cache path does not guarantee permanent availability
-or pin a particular font version. Download coordination is unchanged.
+## Use the library with a saved catalog
+
+Save `catalogs/google.json` as above, then run:
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/npillmayer/fontfind"
+    "github.com/npillmayer/fontfind/locate/googlefont"
+    "github.com/npillmayer/fontfind/matching"
+)
+
+func main() {
+    ctx := context.Background()
+    data, err := os.ReadFile("catalogs/google.json")
+    if err != nil {
+        log.Fatal(err)
+    }
+    request := matching.Request{
+        Families: []matching.FamilyPreference{{Name: "Roboto"}},
+        Weights: []matching.WeightPreference{{Value: 400}},
+        Slants: []fontfind.Slant{fontfind.SlantUpright},
+    }
+    entries, err := googlefont.CatalogEntries(ctx, data, request, nil)
+    if err != nil {
+        log.Fatal(err)
+    }
+    selected, err := matching.Match(ctx, request, entries)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if selected.Confidence == matching.None {
+        fmt.Println("No matching font")
+        return
+    }
+    cache, err := fontfind.NewCache(fontfind.CacheOptions{AppKey: "myapp"})
+    if err != nil {
+        log.Fatal(err)
+    }
+    cached, err := googlefont.Obtain(ctx, selected.Font, cache,
+        googlefont.DownloadOptions{AllowDownload: true})
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(cached.Path, cached.Hit, cached.Font.Size())
+}
+```
+
+Set `AllowDownload: false` to require a verified cache hit. Use a custom
+`DownloadOptions.Client` for controlled HTTP access. A cache miss with downloads
+disabled returns `ErrDownloadRequired`. Corrupt entries and unsupported bytes
+return errors; they do not trigger automatic repair or a different selection.
+
+For mixed installed/Google catalogs, use `systemfont.MatchCatalogs` with an
+explicit `ProviderGoogleFonts` source. The remote selected resource cannot be read
+directly with `ReadFontData`; pass it to `googlefont.Obtain`. The returned snapshot
+has download-cache provenance, retains the selected URL origin and has a known
+local cache path. Use its `Bytes()` method for owned binary data.
+
+To fetch metadata in Go, call `FetchCatalog(ctx, apiKey, client)` with an explicit
+key. `ValidateCatalog(data)` counts saved variant entries, and
+`InspectCatalog(data)` reports metadata problems without downloading fonts.
+The supported Google workflow selects ordinary static TTF variants.
+
+## Use the legacy locator
+
+Existing resolver applications can call `Find(SimpleConfig("myapp"), nil)` and
+pass the resulting locator to `locate.ResolveFontLoc`. This combines online
+directory lookup and download and uses the legacy cache. Provide the API key as
+`google-fonts-api-key` in the configuration or `GOOGLE_FONTS_API_KEY` in the
+environment. `fonts-cache-dir` overrides the legacy base cache directory.
+
+Reuse a locator for repeated requests; create a new one to retry initialization
+or change configuration. Keep shared configuration immutable. The legacy `IO`
+interface applies only to this workflow; it does not configure managed obtaining.

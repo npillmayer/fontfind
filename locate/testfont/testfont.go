@@ -15,7 +15,11 @@ func tracer() tracing.Trace {
 	return tracing.Select("testfont")
 }
 
-// Find creates a locator that resolves fonts from the embedded fallback set.
+// Find creates a legacy fixture locator over files directly in the embedded
+// "testdata" directory. It matches filename, style and weight heuristically.
+// If no filename matches, it returns the last non-directory entry; an empty
+// directory is an error. It supplies no verified match metadata. Use a fixture
+// directory containing only fonts, and check the returned name when testing lookup.
 func Find(testdata embed.FS) locate.FontLocator {
 	return func(descr fontfind.Descriptor) (fontfind.ScalableFont, error) {
 		pattern := descr.Pattern
@@ -25,8 +29,8 @@ func Find(testdata embed.FS) locate.FontLocator {
 	}
 }
 
-// findTestFont looks up a matching font in embedded fallback resources.
-// If no match exists, it returns the first available packaged font.
+// findTestFont looks up a matching embedded fixture, retaining the last file
+// visited as a fallback when no filename matches.
 func findTestFont(testdata embed.FS, pattern string, style font.Style, weight font.Weight) (
 	fontfind.ScalableFont, error) {
 	//

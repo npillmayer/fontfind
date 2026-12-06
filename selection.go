@@ -13,6 +13,7 @@ import (
 // Slant describes an actual design, independently of weight. Its zero value is unknown.
 type Slant string
 
+// Supported slants are distinct designs; SlantUnknown supplies no evidence.
 const (
 	SlantUnknown Slant = ""
 	SlantUpright Slant = "upright"
@@ -23,9 +24,12 @@ const (
 // Request asks for a literal family and an exact OpenType/CSS weight (1..1000).
 // Weight is numeric, not an x/image/font.Weight enum. No fields are defaulted.
 type Request struct {
+	// Family is a literal name, compared with SameFamily.
 	Family string
+	// Weight is finite and in 1..1000, including fractional values.
 	Weight float64
-	Slant  Slant
+	// Slant must be upright, italic or oblique; unknown is invalid in a request.
+	Slant Slant
 }
 
 // Attributes describes the selected face. Empty family, zero weight, and empty
@@ -39,6 +43,8 @@ type Attributes struct {
 // MatchQuality distinguishes metadata verification from successful byte lookup.
 type MatchQuality string
 
+// Match qualities describe strict/best-effort metadata verification. They are
+// independent of the ordered-preference confidence levels in package matching.
 const (
 	MatchUnverified    MatchQuality = "" // also the zero value and directory fallback
 	MatchExact         MatchQuality = "exact"
@@ -49,6 +55,7 @@ const (
 // MetadataEvidence identifies the authority for the selected attributes.
 type MetadataEvidence string
 
+// Catalog evidence identifies the trusted metadata used for strict selection.
 const (
 	EvidenceFontconfig MetadataEvidence = "fontconfig-catalog"
 	EvidenceMacOS      MetadataEvidence = "macos-catalog-and-font"
@@ -117,12 +124,19 @@ const (
 )
 
 var (
-	ErrNotFound       = errors.New("font not found")
-	ErrUnverified     = errors.New("font metadata is unverified")
-	ErrAmbiguous      = errors.New("ambiguous font selection")
-	ErrUnsupported    = errors.New("unsupported font selection")
+	// ErrNotFound means no font satisfies the lookup.
+	ErrNotFound = errors.New("font not found")
+	// ErrUnverified means available metadata cannot establish a verified match.
+	ErrUnverified = errors.New("font metadata is unverified")
+	// ErrAmbiguous means conflicting or equally ranked candidates prevent selection.
+	ErrAmbiguous = errors.New("ambiguous font selection")
+	// ErrUnsupported means a candidate needs a format or operation not admitted by the API.
+	ErrUnsupported = errors.New("unsupported font selection")
+	// ErrInvalidCatalog means saved metadata is malformed or inconsistent.
 	ErrInvalidCatalog = errors.New("invalid font catalog")
-	ErrInvalidFont    = errors.New("invalid font metadata")
+	// ErrInvalidFont means font bytes or required font metadata are malformed.
+	ErrInvalidFont = errors.New("invalid font metadata")
+	// ErrInvalidRequest means the caller supplied incomplete or invalid options.
 	ErrInvalidRequest = errors.New("invalid font request")
 )
 
@@ -135,8 +149,10 @@ type LookupError struct {
 	Err      error
 }
 
+// Error includes the provider, operation, resource path and underlying error.
 func (e *LookupError) Error() string {
 	return fmt.Sprintf("%s %s %q: %v", e.Provider, e.Op, e.Path, e.Err)
 }
 
+// Unwrap exposes the underlying cause to errors.Is and errors.As.
 func (e *LookupError) Unwrap() error { return e.Err }

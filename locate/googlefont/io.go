@@ -9,7 +9,8 @@ import (
 	"github.com/npillmayer/fontfind"
 )
 
-// IO abstracts host environment access for Google-font lookup and caching.
+// IO abstracts host environment access for legacy Find lookup and caching.
+// The saved-catalog workflow uses http.Client and fontfind.Cache instead.
 // It allows tests to replace OS and network interactions with deterministic fakes.
 // Custom DirFS results may implement fontfind.LocalPathFS to explicitly expose
 // their backing files; cache directory strings alone do not establish OS paths.

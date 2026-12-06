@@ -1,6 +1,16 @@
 // Package matching selects a concrete font from supplied catalog entries using
 // ordered preferences. It performs no IO and is independent of the legacy and
 // strict fontfind resolvers.
+//
+// Match accepts caller-supplied Entry values and returns a Result with actual
+// metadata, confidence and an explanation. Named families try exact and then
+// substring matches within each preference. Numeric weights match exactly;
+// labels select equivalence buckets. Generic-family membership must be supplied
+// by the caller. Unknown attributes stay unknown and can produce Low confidence.
+//
+// The caller admits supported resources or inspected preparation plans before
+// matching. A successful selection does not promise that later byte reads or
+// preparation will succeed. Use locate/systemfont for saved-catalog adapters.
 package matching
 
 import (
@@ -19,10 +29,15 @@ import (
 type Confidence string
 
 const (
-	None     Confidence = "NONE"
-	Low      Confidence = "LOW"
+	// None means no candidate satisfies the supplied preferences.
+	None Confidence = "NONE"
+	// Low means a selected candidate has unknown metadata needed by the request.
+	Low Confidence = "LOW"
+	// Moderate means known metadata matches a later preference or a family substring.
 	Moderate Confidence = "MODERATE"
-	High     Confidence = "HIGH"
+	// High means known metadata satisfies the first choice of every constrained
+	// criterion, including weight buckets and known generic-family memberships.
+	High Confidence = "HIGH"
 )
 
 // FamilyPreference is a named family or a reserved generic keyword (serif,

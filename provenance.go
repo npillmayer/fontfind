@@ -10,6 +10,8 @@ import (
 // Provider identifies how a resource was discovered, independently of its storage.
 type Provider string
 
+// Providers identify saved catalogs, best-effort directory lookup and embedded
+// resources. Provider does not imply a known local path or verified metadata.
 const (
 	ProviderFontconfig  Provider = "fontconfig"
 	ProviderMacOS       Provider = "macos-catalog"
@@ -28,11 +30,15 @@ type Source string
 // A file registered in both hives carries both bits. Zero means unspecified.
 type RegistrationScope uint8
 
+// Registration scopes can be combined when a Windows font is registered both
+// system-wide and for the current user.
 const (
 	ScopeSystem RegistrationScope = 1 << iota
 	ScopeUser
 )
 
+// Sources describe byte storage. SourceRemote requires explicit obtaining;
+// SourcePrepared identifies generated static bytes before managed caching.
 const (
 	SourceLocalFile     Source = "local-file"
 	SourceDownloadCache Source = "download-cache"

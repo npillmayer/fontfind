@@ -72,7 +72,7 @@ Implemented API and policy:
   fontconfig catalog, including an empty, legacy, malformed, unreadable or
   non-matching one, remains authoritative. Neither route invokes an exporter.
   Export/refresh commands and format details are in the
-  [systemfont guide](../locate/systemfont/ReadMe.md#saved-catalogs-and-precedence).
+  [systemfont guide](../locate/systemfont/README.md#saved-catalogs-and-precedence).
 - Only absence of both preceding files permits trying
   `<UserConfigDir>/<appkey>/windows/fonts.json`, a Version 1 PowerShell/WPF export.
   Complete explicit family/weight/slant and support evidence is trusted without
@@ -242,7 +242,7 @@ Implemented on 2026-12-05 in
 [windows_catalog.go](../locate/systemfont/windows_catalog.go),
 [WindowsFontCatalog.psm1](../scripts/WindowsFontCatalog.psm1) and
 [export-windows-fonts.ps1](../scripts/export-windows-fonts.ps1).
-The [systemfont guide](../locate/systemfont/ReadMe.md#windows-export) documents
+The [systemfont guide](../locate/systemfont/README.md#windows-export) documents
 the exact Version 1 schema, export command, precedence, failure behavior and
 opt-in Windows test command.
 

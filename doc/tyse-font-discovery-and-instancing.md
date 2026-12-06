@@ -5,7 +5,7 @@
 
 ## Purpose
 
-Follow the [README mission](../ReadMe.md#mission-statement):
+Follow the [README mission](../README.md#mission-statement):
 “I want to find and obtain a certain font.”
 
 fontfind manages catalogs, selects fonts from a few criteria, and obtains
@@ -65,7 +65,7 @@ macOS catalogs, the Windows PowerShell/WPF export, and the Google Fonts catalog
 for online discovery. Catalog management and refresh are explicit operations;
 ordinary lookup does not launch an exporter. Keep installed-catalog precedence
 and existing readers as documented in the
-[systemfont guide](../locate/systemfont/ReadMe.md).
+[systemfont guide](../locate/systemfont/README.md).
 
 A catalog entry needs practical information: family names, available numeric
 weight/slant, a resource location, and collection or variation information where
@@ -2039,9 +2039,9 @@ used by the new tests.
 
 ## References
 
-- [fontfind mission and existing APIs](../ReadMe.md)
+- [fontfind mission and existing APIs](../README.md)
 - [Existing handoff contracts and validation](HANDOFFS.md)
-- [Saved catalogs and exporters](../locate/systemfont/ReadMe.md)
+- [Saved catalogs and exporters](../locate/systemfont/README.md)
 - [TySE font-loading design](../../tyse/doc/DESIGN.md)
 - [urfave/cli/v3 package documentation](https://pkg.go.dev/github.com/urfave/cli/v3)
 - [FontTools instancer documentation](https://fonttools.readthedocs.io/en/latest/varLib/instancer.html)

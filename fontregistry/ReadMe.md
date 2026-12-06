@@ -1,61 +1,41 @@
 # fontregistry
 
-## Purpose
-
-`fontregistry` provides the in-process cache for resolved fonts.
-
-It stores `fontfind.ScalableFont` values under normalized keys and also manages a cached fallback font entry.
-
-## API
-
-- `type Registry`
-- `NewRegistry() *Registry`
-- `GlobalRegistry() *Registry`
-- `(*Registry).StoreFont(normalizedName, font)`
-- `(*Registry).GetFont(normalizedName) (font, error)`
-- `(*Registry).FallbackFont() (font, error)`
-- `NormalizeFontname(name, style, weight) string`
-- `StrictFontKey(request) string`
-
-Behavior note:
-
-`LogFontList` logs a snapshot taken under the registry lock, releasing the lock
-before invoking the logger. It prints actual font paths and respects the logger's
-configured level. A logger shared between goroutines must support concurrent use.
-
-- `GetFont` returns a non-nil error on cache miss, but still returns fallback when available.
-
-Cache keys preserve the exact request pattern, style, and weight. Case,
-whitespace, dots, and extensions remain significant because custom providers
-may distinguish them. Treat `NormalizeFontname` results as opaque: its former
-lossy keys must be regenerated, including keys in any client-persisted cache.
-The reserved `"fallback"` entry is separate from a request for a family with
-that name.
-
-`StrictFontKey` preserves literal family, numeric weight (including fractions)
-and slant in a namespace separate from legacy requests. The registry stores the
-whole font value, preserving selected match metadata, evidence and provenance.
-Strict pipelines recheck exactness on cache hits; an unverified cached object
-cannot satisfy a strict request.
-
-A registry belongs to a resolution policy. Create a fresh registry when provider
-order, provider configuration, or fallback policy changes. Sharing one registry
-across different policies allows an earlier cache hit to bypass the new policy.
-- Clients may create their own registry instances for isolated caching. Additionally, a global registry is provided for convenience.
-
-## Example Applications
-
-### 1. Cache a resolved font
+Create a registry for each resolver policy. Store and retrieve resolved resources
+using opaque keys generated from requests:
 
 ```go
-key := fontregistry.NormalizeFontname("Noto Sans", font.StyleNormal, font.WeightNormal)
-fontregistry.GlobalRegistry().StoreFont(key, sf)
+package main
+
+import (
+    "fmt"
+    "log"
+
+    "github.com/npillmayer/fontfind"
+    "github.com/npillmayer/fontfind/fontregistry"
+)
+
+func main() {
+    registry := fontregistry.New()
+    key := fontregistry.NormalizeFontname("Go", fontfind.StyleNormal, fontfind.WeightNormal)
+    registry.StoreFont(key, fontfind.FallbackFont())
+    selected, err := registry.GetFont(key)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(selected.Name)
+}
 ```
 
-### 2. Read from cache with fallback semantics
+For strict requests, generate keys with `fontregistry.StrictFontKey(request)`.
+Usually a [resolver pipeline](../locate/README.md) manages keys and acceptance for
+you. Use `fontregistry.New()` when constructing that pipeline; recreate both when
+changing providers, their order or configuration. `GlobalRegistry()` is available
+when sharing the application's resolution policy is intentional.
 
-```go
-key := fontregistry.NormalizeFontname("NoSuch", font.StyleNormal, font.WeightNormal)
-sf, err := fontregistry.GlobalRegistry().GetFont(key)
-// err != nil means cache miss; sf may still be fallback.
-```
+Check `GetFont`'s error even if it returns a usable fallback. A miss remains an
+error. `FallbackFont()` requests the fallback directly. `StoreFont` retains an
+existing entry rather than replacing it.
+
+Use `fontfind.Cache` for persistent font bytes; this registry stores resource
+descriptors in memory. Get API details with
+`go doc github.com/npillmayer/fontfind/fontregistry`.

@@ -1,35 +1,32 @@
 /*
-Package fontfind is for typeface and font finding and loading.
+Package fontfind provides font resources, static font snapshots, managed caching
+and explicit preparation of collection faces and variable fonts.
 
-There is a certain confusion with the nomenclature of typesetting. We will
-stick to the following definitions:
+A ScalableFont binds a resource to an fs.FS. Its Path is filesystem-relative;
+LocalPath is available only when the filesystem explicitly supplies an OS path.
+ReadFontData reads raw source bytes. Obtain validates a supported standalone
+static font and owns a snapshot; ObtainedFont.Bytes returns a copy and
+ObtainedFont.Export publishes a new local file without overwriting an existing one.
 
-▪︎ A "typeface" is a family of fonts. An example is "Helvetica".
-This corresponds to a TrueType "collection" (*.ttc).
+For ordered catalog matching, use the matching and locate/systemfont packages.
+For gathering fonts into a project and writing a TySE mapping, use collection.
+Catalog refresh, downloads and external preparation helpers require explicit
+calls or options. The module has no cgo dependency.
 
-▪︎ A "scalable font" is a font, i.e. a variant of a typeface with a
-certain weight, slant, etc.  An example is "Helvetica regular".
+# Matching APIs
 
-▪︎ A "typecase" is a scaled font, i.e. a font in a certain size for
-a certain script and language. The name is reminiscend on the wooden
-boxes of typesetters in the era of metal type.
-An example is "Helvetica regular 11pt, Latin, en_US".
+Request describes an exact literal family, numeric OpenType/CSS weight and slant
+for strict lookup. Descriptor is the legacy best-effort request and uses
+x/image/font style and weight enums. The matching package has a separate Request
+with ordered preferences and HIGH, MODERATE, LOW or NONE confidence.
 
-Please note that Go (Golang) does use the terms "font" and "face"
-differently–actually more or less in an opposite manner.
+# Font preparation
 
-# Status
-
-InspectFont and Prepare support explicit collection-face extraction and optional
-TrueType variable-font instancing. Ordinary Obtain and strict catalog lookup
-continue requiring supported standalone static fonts.
-
-# Links
-
-OpenType explained:
-https://docs.microsoft.com/en-us/typography/opentype/
-
-______________________________________________________________________
+A family is a design name such as Helvetica; a collection is a file containing
+multiple faces, possibly from different families. InspectFont reports faces and
+variation axes from one resource. Prepare extracts static collection faces in Go
+and uses an explicitly configured FontToolsBackend for TrueType variations.
+Ordinary Obtain and strict lookup require supported standalone static fonts.
 
 # License
 
@@ -56,11 +53,15 @@ func tracer() tracing.Trace {
 	return tracing.Select("tyse.font")
 }
 
+// Legacy style aliases use golang.org/x/image/font values. Numeric catalog
+// matching and strict requests use Slant instead.
 const (
 	StyleNormal = font.StyleNormal
 	StyleItalic = font.StyleItalic
 )
 
+// Legacy weight aliases are enums, not OpenType/CSS numeric weights. Use values
+// such as 400 or 700 in Request.Weight and matching.WeightPreference.Value.
 const (
 	WeightLight    = font.WeightLight
 	WeightNormal   = font.WeightNormal
@@ -68,16 +69,24 @@ const (
 	WeightBold     = font.WeightBold
 )
 
-// Descriptor describes a requested scalable font by family pattern, style, and weight.
+// Descriptor is a legacy best-effort request. Providers interpret Pattern;
+// Style and Weight use x/image/font enums. Use Request for exact catalog lookup,
+// or matching.Request for ordered family, weight and slant preferences.
 type Descriptor struct {
 	Pattern string
 	Style   font.Style
 	Weight  font.Weight
 }
 
-// ScalableFont describes a concrete font variant and where to load it from.
+// ScalableFont binds a selected resource to its filesystem and provenance.
+// It may refer to a standalone font, collection, variable font or remote catalog
+// entry; binding it does not read or validate bytes. The zero value is unresolved.
+// Do not mutate it while other goroutines read it.
 type ScalableFont struct {
-	Name       string
+	// Name is the provider's display name, not verified family metadata.
+	Name string
+	// Style and Weight are legacy enums. Match().Actual carries strict catalog
+	// metadata; matching.Result.Actual carries ordered-matching metadata.
 	Style      font.Style
 	Weight     font.Weight
 	fileSystem fs.FS
@@ -98,7 +107,9 @@ func (f *ScalableFont) Path() string {
 	return f.path
 }
 
-// ReadFontData reads the raw bytes of this scalable font from its configured file-system.
+// ReadFontData reads raw bytes through the retained filesystem on every call.
+// It neither validates font support nor pins contents. Remote Google catalog
+// resources require explicit googlefont.Obtain and cannot be read directly.
 func (f *ScalableFont) ReadFontData() ([]byte, error) {
 	if f.fileSystem == nil {
 		return nil, errors.New("no file system to read from")
@@ -127,41 +138,18 @@ func FallbackFont() ScalableFont {
 	return f
 }
 
-// ---------------------------------------------------------------------------
-
-/*
-u/em   = 2000
-_em    = 12 pt  = 0,1666 in
-_dpi   = 120
-=>
-_d/_em = 120 * 0,1666 = 19,992 pixels per em
-=>
-u1     = 150
-
-2000 = 19,992
-u1   = ?
-=>  ? = _d/em * u1 / u/em
-
-_u1    = 150 / _d/_em  = 7,503  pixels
-
-Beispiel:
-PT  = 12
-DPI = 72
-_d/_em = gtx.Px(DPI) * (PT / 72.27)
-=> gtx.Px(12)  vereinfacht bei dpi = 72
-*/
-
-// PtIn is 72.27, i.e. printer's points per inch.
+// PtIn approximates 72.27 printer's points per inch in 26.6 fixed-point form.
 var PtIn fixed.Int26_6 = fixed.I(72) + fixed.I(27)/100
 
-// PpEm calculates a ppem value for a given font point-size and an output resolution (dpi).
+// PpEm converts a point size and dots-per-inch resolution to pixels per em.
+// The result uses 26.6 fixed-point units and the printer-point scale in PtIn.
 func PpEm(ptSize fixed.Int26_6, dpi float32) fixed.Int26_6 {
 	_dpi := fixed.Int26_6(dpi * 64)
 	return _dpi * (ptSize / PtIn)
 }
 
-// RasterCoords transforms `u`, a value in font-units, into pixel coordinates.
-// Calculation is done for a font `sfont` at a given point-size `ptSize`.
+// RasterCoords converts u font units to 26.6 fixed-point pixel coordinates for
+// sfont at ptSize printer points and the supplied dots-per-inch resolution.
 func RasterCoords(u sfnt.Units, sfont *sfnt.Font, ptSize fixed.Int26_6, dpi float32) fixed.Int26_6 {
 	_ppem := PpEm(ptSize, dpi)
 	uem := sfont.UnitsPerEm()

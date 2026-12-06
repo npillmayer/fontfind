@@ -47,6 +47,8 @@ type PrepareOptions struct {
 	ExpectedDigest string
 }
 
+// AxisCoordinate pins one four-character variation axis to a user-space value.
+// Prepared tuples include defaulted axes and are sorted by Tag.
 type AxisCoordinate struct {
 	Tag   string  `json:"tag"`
 	Value float64 `json:"value"`
@@ -64,7 +66,9 @@ type PreparedFont struct {
 	Actual    Attributes
 	FaceIndex int
 	Axes      []AxisCoordinate
-	Backend   string
+	// Backend identifies the extraction policy or FontTools version used.
+	Backend string
+	// CachePath is empty unless a managed cache was requested.
 	CachePath string
 	CacheHit  bool
 }
