@@ -325,6 +325,18 @@ legacy best-effort requests. Fallback objects retain a non-nil lookup error.
 
 ## Best effort and resource lifetime
 
+The opt-in `MatchCatalogsForPreparation` API also admits inspected static
+collection faces and ordinary TrueType variable designs. It requires family
+preferences and reads only associated candidates or known generic members.
+Fontconfig/Windows face indexes and macOS family associations select concrete
+faces; separate families within a collection retain separate classifications.
+`PreparationOptions.Axes` supplies optional hard coordinate constraints. The
+returned `matching.Result.Preparation` can be executed with `plan.Prepare`, using
+explicit backend/cache policy. Matching never invokes FontTools. Plans check the
+source digest again before execution. Google catalog entries remain static-only.
+`MatchCatalogs`, strict lookup and directory fallback retain their existing rules.
+See the [preparation matching contract](../../doc/tyse-font-discovery-and-instancing.md#preparation-aware-catalog-matching-implemented).
+
 Legacy fontconfig lookup still accepts family regex patterns. Known numeric
 attributes rank candidates by literal family match, slant match and weight
 distance; non-exact selections report approximation. Legacy style text can rank

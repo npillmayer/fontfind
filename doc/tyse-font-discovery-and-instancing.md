@@ -1,7 +1,7 @@
 # fontfind: Find and Obtain Fonts for TySE
 
-**Status:** Saved-catalog matching, obtaining/export, refresh, managed caching, Google Fonts and targeted collection/TrueType-variable preparation implemented in Go and CLI  
-**Date:** 2026-12-05
+**Status:** Saved-catalog matching, obtaining/export, refresh, managed caching, Google Fonts, targeted preparation and opt-in preparation-aware matching implemented in Go and CLI  
+**Date:** 2026-12-06
 
 ## Purpose
 
@@ -324,8 +324,8 @@ validated snapshots; `googlefont.Obtain` explicitly downloads or reuses a saved
 Google selection. `InspectFont` and `Prepare` now handle one explicitly supplied
 resource. A collection requires a chosen face; zero is never assumed. Variable
 TrueType preparation resolves all coordinates and produces a static instance.
-Catalog admission remains static-only; preparation-aware catalog selection is a
-separate future extension, without changing strict rejection.
+`MatchCatalogs` remains static-only. `MatchCatalogsForPreparation` now provides
+opt-in preparation-aware selection, without changing strict rejection.
 
 Unspecified axes use font-defined defaults. Requested coordinates remain distinct
 from output metadata, including explicit optical size when supplied. Unknown axes,
@@ -391,8 +391,8 @@ The supplied-entry matching operation, saved-catalog adapters and static-font
 obtaining/export are implemented, including `fontfind find`, `obtain` and `export`.
 Explicit catalog refresh, managed caching and Google Fonts integration are also
 implemented. Targeted collection extraction and TrueType instancing are also
-implemented. Further catalog/cache management, preparation-aware selection and
-additional outline formats remain planned.
+implemented, including opt-in preparation-aware catalog selection. Further
+catalog/cache management and additional outline formats remain planned.
 
 ## CLI scope
 
@@ -441,8 +441,8 @@ only as needed by the working operation and its tests.
    cache lifecycle operations can extend these APIs separately.
 5. **Add targeted collection extraction and variable-font instancing (implemented).**
    Explicit resource inspection/preparation, the optional FontTools backend,
-   controlled support checks and preparation caching are implemented. Automatic
-   catalog selection of preparable faces/designs needs its own ranking rules;
+   controlled support checks and preparation caching are implemented. Opt-in
+   catalog selection of preparable faces/designs now uses the rules below;
    existing matching continues to admit supported static resources.
 
 The first deliverable is implemented: find a static font from a saved catalog using ordered
@@ -1107,8 +1107,10 @@ to their font-defined defaults, including hidden/custom axes. Four-character
 ASCII letter/digit/underscore tags are supported. Coordinates are sorted by tag
 and retained as the complete `[]AxisCoordinate` tuple, including defaults; map
 order and negative zero do not create different cache identities. No clamping,
-automatic optical size, named-instance inference, descriptor-weight conversion,
-partial instancing or fallback coordinates are introduced. A static face rejects
+automatic optical size, named-instance inference,
+partial instancing or fallback coordinates are introduced by direct `Prepare`.
+The opt-in catalog matcher below resolves descriptor weight/slant into coordinates
+before execution. A static face rejects
 axis settings. Metadata derived from the static output can differ from the chosen
 coordinates and remains a separate `Actual` value. No name-table/style-name
 rewrite beyond FontTools' defaults is requested (`--update-name-table` is not used).
@@ -1190,12 +1192,12 @@ null. Neither command fabricates a confidence level or emits binary font data on
 stdout. Success exits 0; usage, source, backend and publication errors exit 2.
 Report failures identify any completed output or cache file.
 
-`find`, ordinary `obtain`/`export`, Google obtaining and all strict APIs retain
+Without `--prepare`, `find`, ordinary `obtain`/`export`, Google obtaining and all strict APIs retain
 their existing static-support contracts and never invoke preparation implicitly.
 In particular, unsupported requested-family candidates still block catalog/strict
-selection. Preparation-aware catalog discovery/ranking, remote variable download
-selection, named-instance choice and additional outline backends remain future
-work; explicit caller-selected resources can already be prepared and loaded.
+selection. Preparation-aware catalog matching is implemented below. Remote
+variable download selection, named-instance choice and additional outline
+backends remain future work.
 
 Permanent offline tests use original synthetic fonts with changing outlines,
 advances and kerning, a shared-table collection with distinct faces, a variable
@@ -1225,6 +1227,165 @@ pre-existing live Google test and leave external-backend testing opted out; they
 include all strict and legacy regressions. Windows was cross-compiled, not run
 natively. No Go module dependencies changed.
 
+### Preparation-aware catalog matching (implemented)
+
+This is an explicit extension of the broader workflow. `MatchCatalogs` and every
+strict resolver retain their previous static-only contracts. Applications opt in
+with `systemfont.MatchCatalogsForPreparation`; the CLI uses `--prepare` on
+`find`, `obtain` or `export`. No default command starts instancing implicitly.
+
+```go
+result, err := systemfont.MatchCatalogsForPreparation(ctx, request,
+    systemfont.MatchOptions{AppKey: "fontfind"},
+    systemfont.PreparationOptions{Axes: map[string]float64{"wdth": 100}}, host)
+// Check err and result.Confidence before obtaining.
+if result.Preparation != nil {
+    concrete, err := result.Preparation.Prepare(ctx, result.Font,
+        &fontfind.FontToolsBackend{Python: "/path/to/python"}, cache)
+    // concrete.Font is an ObtainedFont, ready for Bytes or Export.
+    _ = concrete
+    _ = err
+}
+// A nil plan uses ordinary Obtain, or googlefont.Obtain for a remote selection.
+```
+
+`matching.Entry` and `matching.Result` now have an optional
+`*fontfind.PreparationPlan`: a face index, sorted complete axis tuple and SHA-256
+source digest. `Result.Font` remains the original retained resource; `Actual`
+describes the planned concrete match. The plan is data, not permission to execute
+a helper. Its `Prepare` method accepts explicit backend/cache policy and checks
+the digest against the owned input snapshot before helper execution or cache
+publication. Changed content returns `ErrUnverified` and requires matching again.
+Ordinary static results have no plan and keep their existing resource lifetime.
+This is one execution guard, not an observation/evidence framework.
+
+Admission and targeted reads:
+
+- Family preferences are required. Named exact/substring associations or known
+  generic memberships scope reads before inspection. Unknown generic membership
+  cannot cause an all-font scan. Unresolved uncertain candidates follow the
+  existing rule: a fully known match may outrank them; otherwise return an error.
+- Fontconfig and Windows keep catalog-only admission for declared standalone
+  static resources. Collection/variable candidates are inspected through retained
+  IO, once per provider/path per call. macOS inspects its associated family files.
+  No directories are enumerated, exporters run, downloads started or helpers
+  probed during matching. Virtual filesystem paths remain virtual.
+- Fontconfig's low 16 index bits identify the face. Base, named-instance and
+  variable-design rows for that face are combined as catalog family associations;
+  coordinates come from the inspected design and this request. A named-instance
+  row never implicitly pins its named coordinates or supplies its nominal weight
+  as the weight of the variable design. The adapter also accepts fontconfig's
+  internal variable-design high-bit marker; normal exported variable patterns
+  clear that marker and carry `variable=true`. Strict lookup still rejects these
+  variable/named-instance rows.
+- Windows uses exported face indexes/counts and localized aliases. Missing
+  evidence, unsupported formats, unreadable records and general unsupported
+  standalone statuses are not waived. Known collection/variation statuses may be
+  resolved by inspection; inspected support and metadata still decide admission.
+- macOS has no face index. Available legacy/typographic family names associate
+  actual faces with catalog families; all associated faces participate, with
+  their own metadata. Different families sharing a collection are not aliases and
+  do not share generic classifications. No face-zero assumption is made.
+- Indexed family disagreements, stale Windows face counts, conflicting known
+  static metadata and missing macOS family associations fail. Variable design
+  coordinates use fresh file metadata rather than catalog named-instance weights.
+  Unknown metadata stays unknown. Malformed files and unsupported in-scope faces
+  block selection even beside a valid alternative; they are not returned as LOW.
+- Inspection and execution share support checks: static TrueType/CFF extraction
+  and ordinary TrueType variation are supported. CFF2, VARC and variable
+  color/bitmap formats remain unsupported. Google remains a source of ordinary
+  static variants; remote variable-font downloads are not added by this increment.
+
+Coordinate and ranking rules:
+
+- `matching.InstanceCoordinates` resolves inspected designs without IO. Explicit
+  axes are hard constraints. An absent axis or out-of-range value makes that
+  candidate ineligible; malformed/non-finite requests are errors. No numeric
+  request is clamped, and all descriptor criteria still apply alongside axes.
+- A `wght` axis uses the first attainable numeric weight exactly, or the supported
+  value closest to the first attainable bucket's center. Thus a 610..625 design
+  can satisfy semibold at 610; it cannot satisfy numeric 600. Bucket boundaries,
+  aliases and confidence meanings remain those of the existing matcher.
+- `ital` may select 0 or 1 for a requested nonitalic/italic choice. Fractional
+  explicit ital coordinates have unknown categorical slant. `slnt` can select
+  zero for upright; otherwise its default or an explicit angle is used. No
+  arbitrary oblique angle is invented. A slnt design whose default is upright
+  needs an explicit nonzero angle to offer oblique. Existing italic designs
+  retain that classification when no ital axis changes it.
+- Other omitted axes, including width, optical size and custom axes, retain their
+  fvar defaults. The output plan pins every axis. There is no automatic stretch,
+  optical-size selection, partial instancing or named-instance choice.
+- Knownness, family preference/match tier, slant preference, weight preference,
+  bucket-center distance and configured source order keep priority. Equivalent
+  choices then prefer ordinary static resources, extraction, and instancing in
+  that order, followed by normalized family/path/origin and numeric face index.
+  Indistinguishable entries still return `ErrAmbiguous`; input order never decides.
+  `matching.Match` copies the selected plan and axes and performs no IO.
+- Confidence refers to the planned attributes, independently of helper availability
+  and future preparation success. `PreparedFont.Actual` comes separately from the
+  static output tables; neither preparation nor cache reuse promotes confidence.
+
+Examples:
+
+| Request/candidates | Selection |
+| --- | --- |
+| Example bold; static 400 and variable wght 100..900 | Variable plan at 700, HIGH |
+| Example semibold; variable wght 610..625 | Variable plan at 610, HIGH |
+| Example numeric 600; only variable wght 610..625 | NONE |
+| Equal descriptors/source; static 700 and variable supporting 700 | Static resource |
+| Equal descriptors; earlier catalog variable and later static | Earlier catalog variable |
+| Collection lists First 400 and Second 700; request First 700 | NONE |
+| Numeric 400 plus explicit wght=700 | NONE, unless a later listed weight accepts 700 |
+
+CLI examples:
+
+```sh
+fontfind find --prepare --catalog fontconfig:fontlist.txt \
+  --family Example --weight bold --json
+fontfind export --prepare --catalog windows:fonts.json \
+  --family Example --weight 700 --axis wdth=100 \
+  --fonttools-python /path/to/python --cache-dir project-fonts/cache \
+  --output project-fonts/concrete.ttf --json
+```
+
+`--axis` and `--fonttools-python` require `--prepare`. Explicit axes use repeatable
+flags (also alongside the existing descriptor file); its JSON schema is unchanged.
+`find` reports the plan without accepting/executing a backend. `obtain`/`export`
+execute only the selected plan; variable plans require `--fonttools-python`.
+Static extraction needs no backend. Existing cache and no-overwrite export rules
+apply. No alternate candidate is selected silently after an execution failure.
+JSON adds `preparation` to the match report. After execution, original `resource`
+and planned `actual` remain; `obtained.resource`, `obtained.actual` and
+`obtained.backend` describe concrete prepared bytes. Cache paths/hits and export
+paths retain their previous fields. Exit 1 still means NONE; operational errors
+exit 2 without a success report.
+
+Controlled tests use the existing synthetic collection/variable/CFF fixtures,
+in-memory fontconfig/macOS/Windows catalogs, virtual ReadFile/Open-only filesystems,
+temporary caches and injected runners. They cover face/alias association, named
+fontconfig rows, family-scoped reads, per-family generic memberships, strict and
+ordinary rejection, coordinate/bucket/slant choices, static laziness, ranking,
+unsupported siblings, missing/malformed resources, cancellation, stale source
+digests/counts, cache reuse, source/prepared provenance and CLI JSON/text/flags.
+`TestPreparationMatchingFontToolsIntegration` optionally exercises the real
+catalog-to-CLI-export path on synthetic input, with the same explicit interpreter
+environment variable as the earlier backend integration test.
+
+Validated on 2026-12-06; all passed:
+
+```sh
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+FONTFIND_TEST_FONTTOOLS_PYTHON=/path/to/python GOOGLE_FONTS_API_KEY= go test -race . ./cmd/fontfind -run '^(TestFontToolsIntegration|TestPreparationMatchingFontToolsIntegration)$' -count=1 -timeout=90s
+CGO_ENABLED=0 go build -o /tmp/fontfind-preparation-matching ./cmd/fontfind
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/fontfind-preparation-matching.exe ./cmd/fontfind
+```
+
+The full suites skip the pre-existing live Google test and opt out of external
+backends. The explicit integration used the already installed FontTools 4.51.0
+interpreter with synthetic fonts. Windows was cross-compiled, not executed
+natively. No Go dependencies or cgo requirements were added.
+
 ## References
 
 - [fontfind mission and existing APIs](../ReadMe.md)
@@ -1234,3 +1395,7 @@ natively. No Go module dependencies changed.
 - [urfave/cli/v3 package documentation](https://pkg.go.dev/github.com/urfave/cli/v3)
 - [FontTools instancer documentation](https://fonttools.readthedocs.io/en/latest/varLib/instancer.html)
 - [OpenType SFNT and collection structure](https://learn.microsoft.com/en-us/typography/opentype/spec/otff)
+- [Registered weight axis](https://learn.microsoft.com/en-us/typography/opentype/spec/dvaraxistag_wght)
+- [Registered italic axis](https://learn.microsoft.com/en-us/typography/opentype/spec/dvaraxistag_ital)
+- [Registered slant axis](https://learn.microsoft.com/en-us/typography/opentype/spec/dvaraxistag_slnt)
+- [Fontconfig face and instance index implementation](https://github.com/fontconfig/fontconfig/blob/main/src/fcfreetype.c)

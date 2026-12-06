@@ -21,6 +21,13 @@ type candidate struct {
 	// Admission for the broader matcher, independently of missing attributes.
 	// Strict selection continues to use problem and its existing rules.
 	supportKnown bool
+	// Retained only for the opt-in preparation adapter. Strict admission still
+	// uses problem/supportKnown, including rejection of collections/variables.
+	preparationIndex   *int
+	preparationProblem error
+	needsInspection    bool
+	variableDesign     bool
+	preparationCount   *int
 }
 
 type catalog struct {

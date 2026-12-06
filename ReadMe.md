@@ -301,9 +301,53 @@ fontfind prepare --input variable.ttf --axis wght=700 --axis wdth=125 \
 `PreparedFont` retains the original source separately from the concrete output,
 actual metadata, face, full axis tuple and backend version. Preparation-cache keys
 include source bytes, face, coordinates and backend version. No strict match
-metadata or confidence is invented. Existing catalog matching/strict APIs remain
+metadata or confidence is invented. `MatchCatalogs` and the strict APIs remain
 static-only; they never invoke preparation implicitly. See the
 [preparation contract and controlled tests](doc/tyse-font-discovery-and-instancing.md#targeted-extraction-and-instancing-implemented).
+
+### Preparation-aware catalog matching
+
+`systemfont.MatchCatalogsForPreparation` opts into collection/variable selections.
+It uses the same descriptor preferences and catalog options as `MatchCatalogs`,
+plus `systemfont.PreparationOptions{Axes: ...}` for explicit axis constraints.
+It inspects relevant catalog files, without running helpers or downloading fonts.
+Family preferences are required; unknown generic membership cannot trigger reads
+of every font. Google catalogs continue to supply ordinary static variants.
+
+```go
+result, err := systemfont.MatchCatalogsForPreparation(ctx, request, catalogs,
+    systemfont.PreparationOptions{Axes: map[string]float64{"wdth": 100}}, nil)
+// After checking err and result.Confidence:
+if result.Preparation != nil {
+    prepared, err := result.Preparation.Prepare(ctx, result.Font,
+        &fontfind.FontToolsBackend{Python: "/path/to/python"}, cache)
+    // prepared.Font contains the concrete static font.
+    _ = prepared
+    _ = err
+}
+// Without a preparation plan, use ordinary Obtain (googlefont.Obtain for remote).
+```
+
+Plans report the selected face and full axis tuple, and bind execution to the
+inspected source digest. Numeric weight preferences choose exact `wght` values;
+weight buckets choose the supported value nearest their center. Explicit axes
+are hard constraints, never clamped. Matching confidence describes the planned
+selection; later preparation errors remain errors.
+
+```sh
+fontfind find --prepare --catalog fontconfig:fontlist.txt \
+  --family Example --weight bold --json
+fontfind export --prepare --catalog macos:fonts.json \
+  --family Example --weight 700 --axis wdth=100 \
+  --fonttools-python /path/to/python --cache-dir project-fonts/cache \
+  --output project-fonts/concrete.ttf --json
+```
+
+The CLI requires `--prepare` to admit these candidates. `find` reports the plan;
+`obtain`/`export` execute it, with an explicit interpreter for variable fonts.
+JSON keeps the original resource and planned match separate from the prepared
+output's resource, attributes and backend under `obtained`. See the
+[matching rules and controlled tests](doc/tyse-font-discovery-and-instancing.md#preparation-aware-catalog-matching-implemented).
 
 ### Resolution API (`package locate`)
 

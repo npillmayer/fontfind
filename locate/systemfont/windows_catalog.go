@@ -94,13 +94,37 @@ func parseWindowsCatalog(data []byte) ([]candidate, error) {
 				}
 			}
 			entries = append(entries, candidate{path: face.File, attributes: a, problem: problem,
-				supportKnown: windowsSupport(face) == nil})
+				supportKnown: windowsSupport(face) == nil, preparationIndex: face.FaceIndex, preparationCount: face.FaceCount,
+				variableDesign:     face.Variable != nil && *face.Variable,
+				preparationProblem: windowsPreparationProblem(face), needsInspection: windowsSupport(face) != nil})
 		}
 	}
 	for i := range entries {
 		entries[i].scope = scopes[entries[i].path]
 	}
 	return entries, nil
+}
+
+func windowsPreparationProblem(face windowsFace) error {
+	if face.Status == "unreadable" {
+		return windowsSupport(face)
+	}
+	if face.Status != "supported" && face.Status != "unsupported" || face.FaceIndex == nil || face.FaceCount == nil || face.Variable == nil {
+		return fmt.Errorf("%w: incomplete Windows preparation metadata", fontfind.ErrUnverified)
+	}
+	if *face.FaceIndex < 0 || *face.FaceCount < 1 || *face.FaceIndex >= *face.FaceCount {
+		return fmt.Errorf("%w: invalid Windows face index/count", fontfind.ErrInvalidCatalog)
+	}
+	if face.Format != "sfnt" && face.Format != "collection" {
+		return fmt.Errorf("%w: Windows format %q", fontfind.ErrUnsupported, face.Format)
+	}
+	// Do not reinterpret a general unsupported status as preparable without a
+	// concrete collection/variation reason which inspection can resolve.
+	_, base, _ := splitWindowsPath(face.File)
+	if face.Status == "unsupported" && !*face.Variable && *face.FaceCount == 1 && *face.FaceIndex == 0 && face.Format == "sfnt" && !collectionPath(base) {
+		return windowsSupport(face)
+	}
+	return nil
 }
 
 func windowsSupport(face windowsFace) error {

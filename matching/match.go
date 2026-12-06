@@ -1,4 +1,4 @@
-// Package matching selects a static font from supplied catalog entries using
+// Package matching selects a concrete font from supplied catalog entries using
 // ordered preferences. It performs no IO and is independent of the legacy and
 // strict fontfind resolvers.
 package matching
@@ -57,7 +57,8 @@ func (r Request) Validate() error {
 	return err
 }
 
-// Entry is a caller-supplied catalog record for a supported static resource.
+// Entry is a caller-supplied catalog record for a supported static resource or
+// an inspected preparation plan. Admission/support checks belong to the caller.
 // Actual is authoritative; legacy Font.Name/Style/Weight do not supply metadata.
 // Empty Actual fields mean unknown. Invalid nonempty metadata is an error.
 // Aliases are additional catalog family names, not substitute families.
@@ -71,6 +72,9 @@ type Entry struct {
 	Aliases     []string
 	Generics    []string
 	SourceOrder int
+	// Preparation is optional for an inspected collection face or variable
+	// design. Actual then describes the planned concrete coordinates.
+	Preparation *fontfind.PreparationPlan
 }
 
 // Result contains a selection, its actual metadata and the reason it was chosen.
@@ -82,6 +86,7 @@ type Result struct {
 	Actual      fontfind.Attributes
 	Confidence  Confidence
 	Explanation string
+	Preparation *fontfind.PreparationPlan
 }
 
 type familyChoice struct {
@@ -110,13 +115,14 @@ type preferences struct {
 // It never mutates the request or entries. Callers must not modify them during a
 // call. Known matches precede uncertain ones, then family preference/match tier,
 // slant preference, weight preference, distance to bucket center, SourceOrder,
-// normalized actual family and resource path determine the selection.
+// preparation cost (ordinary static, extraction, instancing), normalized actual
+// family, resource path, origin and face index determine the selection.
 // Provenance.Origin disambiguates equal filesystem-relative paths. If distinct
 // rows remain tied on all keys, ErrAmbiguous is returned instead of using row order.
 // Invalid requests/entries wrap ErrInvalidRequest/ErrInvalidCatalog. All error
 // results have None confidence and no selected resource. A nil ctx is allowed.
 // No catalog loading or byte-level support validation is performed: admission of
-// supported static resources and catalog IO errors belong to the caller.
+// supported resources/plans and catalog IO errors belong to the caller.
 func Match(ctx context.Context, request Request, entries []Entry) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -170,8 +176,14 @@ func Match(ctx context.Context, request Request, entries []Entry) (Result, error
 	// Broad matching must not publish stale strict acceptance from an input font.
 	f := entry.Font
 	f.SetMatch(fontfind.MatchInfo{})
+	var plan *fontfind.PreparationPlan
+	if entry.Preparation != nil {
+		copy := *entry.Preparation
+		copy.Axes = append([]fontfind.AxisCoordinate{}, copy.Axes...)
+		plan = &copy
+	}
 	return Result{Font: f, Actual: entry.Actual, Confidence: confidence,
-		Explanation: strings.Join(best.reasons, "; ") + "."}, nil
+		Preparation: plan, Explanation: strings.Join(best.reasons, "; ") + "."}, nil
 }
 
 func compile(r Request) (preferences, error) {
@@ -225,6 +237,11 @@ func validateEntry(e Entry) error {
 	}
 	if e.SourceOrder < 0 {
 		return invalid("negative source order")
+	}
+	if e.Preparation != nil {
+		if err := e.Preparation.Validate(); err != nil {
+			return invalid(err.Error())
+		}
 	}
 	if e.Actual.Weight != 0 && !validWeight(e.Actual.Weight) {
 		return invalid("weight must be unknown (0) or finite and in 1..1000")
@@ -304,6 +321,7 @@ type ranked struct {
 	family, substring, slant, weight int
 	distance                         float64
 	source                           int
+	preparation, face                int
 	familyKey, path, origin          string
 	reasons                          []string
 }
@@ -323,10 +341,16 @@ func (a ranked) less(b ranked) bool {
 	if a.source != b.source {
 		return a.source < b.source
 	}
+	if a.preparation != b.preparation {
+		return a.preparation < b.preparation
+	}
 	for _, pair := range [][2]string{{a.familyKey, b.familyKey}, {a.path, b.path}, {a.origin, b.origin}} {
 		if pair[0] != pair[1] {
 			return pair[0] < pair[1]
 		}
+	}
+	if a.face != b.face {
+		return a.face < b.face
 	}
 	return false
 }
@@ -334,6 +358,13 @@ func (a ranked) less(b ranked) bool {
 func (p preferences) rank(e Entry) (ranked, bool) {
 	r := ranked{source: e.SourceOrder, familyKey: normalizedName(e.Actual.Family),
 		path: e.Font.Path(), origin: e.Font.Provenance().Origin}
+	if e.Preparation != nil {
+		r.preparation, r.face = 1, e.Preparation.FaceIndex
+		if len(e.Preparation.Axes) > 0 {
+			r.preparation = 2
+		}
+		r.reasons = append(r.reasons, fmt.Sprintf("preparation required for face %d", r.face))
+	}
 	if len(p.families) > 0 {
 		family, substring, unknown, reason, ok := p.matchFamily(e)
 		if !ok {

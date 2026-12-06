@@ -24,16 +24,22 @@ type Axis struct {
 // not catalog claims. Unknown attributes stay zero-valued. Inspection does not
 // certify renderer support or change the source's catalog/strict match metadata.
 type FaceInfo struct {
-	Index   int        `json:"index"`
-	Actual  Attributes `json:"actual"`
-	Outline string     `json:"outline"`
-	Axes    []Axis     `json:"axes,omitempty"`
+	Index  int        `json:"index"`
+	Actual Attributes `json:"actual"`
+	// Families includes available typographic and legacy family names.
+	Families []string `json:"families,omitempty"`
+	Outline  string   `json:"outline"`
+	Axes     []Axis   `json:"axes,omitempty"`
+	// PreparationError reports unsupported/malformed outlines for this face,
+	// without preventing inspection of other faces in the same container.
+	PreparationError error `json:"-"`
 }
 
 // FontInspection concerns one explicitly supplied file; it never scans folders.
 type FontInspection struct {
-	Collection bool       `json:"collection"`
-	Faces      []FaceInfo `json:"faces"`
+	Collection   bool       `json:"collection"`
+	Faces        []FaceInfo `json:"faces"`
+	SourceDigest string     `json:"source_digest"`
 }
 
 // InspectFont reads through the retained filesystem once and inspects face
@@ -51,7 +57,7 @@ func InspectFont(ctx context.Context, source ScalableFont) (FontInspection, erro
 	if err != nil {
 		return FontInspection{}, err
 	}
-	info := FontInspection{Collection: container.collection}
+	info := FontInspection{Collection: container.collection, SourceDigest: fontcache.Digest(data)}
 	for i := range container.offsets {
 		if err := ctx.Err(); err != nil {
 			return FontInspection{}, err
@@ -64,6 +70,7 @@ func InspectFont(ctx context.Context, source ScalableFont) (FontInspection, erro
 		if err != nil {
 			return FontInspection{}, err
 		}
+		meta.PreparationError = preparationSupport(face, meta)
 		info.Faces = append(info.Faces, meta)
 	}
 	return info, ctx.Err()
@@ -342,6 +349,11 @@ func describeFace(data []byte, index int) (FaceInfo, error) {
 		info.Actual.Family, _ = font.Name(nil, sfnt.NameIDTypographicFamily)
 		if info.Actual.Family == "" {
 			info.Actual.Family, _ = font.Name(nil, sfnt.NameIDFamily)
+		}
+		for _, id := range []sfnt.NameID{sfnt.NameIDTypographicFamily, sfnt.NameIDFamily} {
+			if name, err := font.Name(nil, id); err == nil && name != "" && !slices.Contains(info.Families, name) {
+				info.Families = append(info.Families, name)
+			}
 		}
 	}
 	if os2 := tables["OS/2"]; len(os2) >= 64 {

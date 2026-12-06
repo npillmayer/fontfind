@@ -47,6 +47,10 @@ type MatchOptions struct {
 // may yield LOW only after static support is established. Strict APIs are separate.
 // Cancellation is checked between synchronous reads. Nil host uses OS IO.
 func MatchCatalogs(ctx context.Context, request matching.Request, options MatchOptions, host IO) (matching.Result, error) {
+	return matchCatalogs(ctx, request, options, nil, host)
+}
+
+func matchCatalogs(ctx context.Context, request matching.Request, options MatchOptions, preparation *PreparationOptions, host IO) (matching.Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -56,6 +60,14 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 	}
 	if err := request.Validate(); err != nil {
 		return none, err
+	}
+	if preparation != nil {
+		if len(request.Families) == 0 {
+			return none, fmt.Errorf("%w: preparation matching requires family preferences", fontfind.ErrInvalidRequest)
+		}
+		if err := matching.ValidateAxes(preparation.Axes); err != nil {
+			return none, err
+		}
 	}
 	if (len(options.Catalogs) == 0) == (options.AppKey == "") {
 		return none, fmt.Errorf("%w: supply catalogs or an app key", fontfind.ErrInvalidRequest)
@@ -105,7 +117,9 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 				for i := range googleEntries {
 					googleEntries[i].SourceOrder = order
 				}
-				entries = append(entries, googleEntries...)
+				if preparation == nil || len(preparation.Axes) == 0 {
+					entries = append(entries, googleEntries...)
+				}
 				catalogs = append(catalogs, catalog{provider: source.Provider}) // preserve configured source indexes
 				continue
 			}
@@ -117,12 +131,16 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 		}
 	}
 	metadata := &systemService{}
+	inspections := map[inspectionKey]fontfind.FontInspection{}
 	var uncertainProblems []error
 	for order, cat := range catalogs {
 		if cat.provider == fontfind.ProviderMacOS && len(request.Families) == 0 && len(cat.entries) > 0 {
 			return none, fmt.Errorf("%w: macOS metadata reads require family preferences", fontfind.ErrInvalidRequest)
 		}
 		groups := groupCandidates(cat.entries)
+		if preparation != nil {
+			groups = preparationGroups(cat.entries)
+		}
 		for _, group := range groups {
 			if err := ctx.Err(); err != nil {
 				return none, err
@@ -152,6 +170,18 @@ func MatchCatalogs(ctx context.Context, request matching.Request, options MatchO
 					continue
 				}
 				familyConfidence = result.Confidence
+			}
+			if preparation != nil {
+				preparedEntries, err := preparationEntries(ctx, request, *preparation, host, cat.provider, group, order, assignments, inspections, familyConfidence)
+				if err != nil {
+					if familyConfidence == matching.Low {
+						uncertainProblems = append(uncertainProblems, err)
+						continue
+					}
+					return none, err
+				}
+				entries = append(entries, preparedEntries...)
+				continue
 			}
 			problem := groupProblem(cat.provider, group)
 			if cat.provider == fontfind.ProviderMacOS && familyConfidence == matching.Low {

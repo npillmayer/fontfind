@@ -42,6 +42,9 @@ type PrepareOptions struct {
 	Axes      map[string]float64
 	FontTools *FontToolsBackend
 	Cache     *Cache
+	// ExpectedDigest, when nonempty, requires the inspected source bytes to be
+	// unchanged. A mismatch fails before helper execution or cache publication.
+	ExpectedDigest string
 }
 
 type AxisCoordinate struct {
@@ -101,6 +104,9 @@ func prepare(ctx context.Context, source ScalableFont, options PrepareOptions) (
 	if err != nil {
 		return nil, err
 	}
+	if options.ExpectedDigest != "" && fontcache.Digest(data) != options.ExpectedDigest {
+		return nil, fmt.Errorf("%w: source changed since preparation matching; match again", ErrUnverified)
+	}
 	container, err := parseContainer(data)
 	if err != nil {
 		return nil, err
@@ -122,12 +128,8 @@ func prepare(ctx context.Context, source ScalableFont, options PrepareOptions) (
 	if err != nil {
 		return nil, err
 	}
-	tables, err := faceTables(face)
-	if err != nil {
+	if err := preparationSupport(face, meta); err != nil {
 		return nil, err
-	}
-	if meta.Outline == "cff2" || tables["VARC"] != nil {
-		return nil, fmt.Errorf("%w: CFF2/VARC preparation", ErrUnsupported)
 	}
 	coordinates := make([]AxisCoordinate, 0, len(meta.Axes))
 	known := map[string]bool{}
@@ -153,14 +155,6 @@ func prepare(ctx context.Context, source ScalableFont, options PrepareOptions) (
 	backend := "go-sfnt-v1"
 	var engine FontToolsBackend
 	if len(meta.Axes) > 0 {
-		if meta.Outline != "truetype" || tables["gvar"] == nil || tables["loca"] == nil {
-			return nil, fmt.Errorf("%w: instancing requires ordinary glyf/gvar TrueType", ErrUnsupported)
-		}
-		for _, tag := range []string{"COLR", "CPAL", "SVG ", "sbix", "CBDT", "CBLC", "EBDT", "EBLC"} {
-			if tables[tag] != nil {
-				return nil, fmt.Errorf("%w: variable color/bitmap table %q", ErrUnsupported, tag)
-			}
-		}
 		if options.FontTools == nil || strings.TrimSpace(options.FontTools.Python) == "" {
 			return nil, fmt.Errorf("%w: variable font requires an explicit FontTools interpreter", ErrUnsupported)
 		}
@@ -170,8 +164,6 @@ func prepare(ctx context.Context, source ScalableFont, options PrepareOptions) (
 			return nil, err
 		}
 		backend = "fonttools-" + version
-	} else if err := validateStaticFont(face); err != nil {
-		return nil, err
 	}
 	keyBytes, _ := json.Marshal(struct {
 		Policy, Source, Backend string
@@ -233,6 +225,33 @@ func prepare(ctx context.Context, source ScalableFont, options PrepareOptions) (
 		}
 	}
 	return result, nil
+}
+
+// Shared by inspection/admission and execution, so a plan cannot advertise a
+// format which the preparation operation already knows it cannot handle.
+func preparationSupport(face []byte, meta FaceInfo) error {
+	tables, err := faceTables(face)
+	if err != nil {
+		return err
+	}
+	if meta.Outline == "cff2" || tables["VARC"] != nil {
+		return fmt.Errorf("%w: CFF2/VARC preparation", ErrUnsupported)
+	}
+	if len(meta.Axes) == 0 {
+		return validateStaticFont(face)
+	}
+	if meta.Outline != "truetype" || tables["gvar"] == nil || tables["loca"] == nil {
+		return fmt.Errorf("%w: instancing requires ordinary glyf/gvar TrueType", ErrUnsupported)
+	}
+	for _, tag := range []string{"COLR", "CPAL", "SVG ", "sbix", "CBDT", "CBLC", "EBDT", "EBLC"} {
+		if tables[tag] != nil {
+			return fmt.Errorf("%w: variable color/bitmap table %q", ErrUnsupported, tag)
+		}
+	}
+	if _, err := sfnt.Parse(face); err != nil {
+		return fmt.Errorf("%w: unsupported input outlines: %v", ErrUnsupported, err)
+	}
+	return nil
 }
 
 func checkPreparedOutput(input, output []byte) error {

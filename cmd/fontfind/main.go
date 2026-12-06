@@ -64,11 +64,11 @@ func command(out, errOut io.Writer, host systemfont.IO, runner systemfont.Comman
 			}
 			return cli.ShowRootCommandHelp(c)
 		},
-		Commands: []*cli.Command{fontCommand("find", out, host, client), fontCommand("obtain", out, host, client), fontCommand("export", out, host, client), catalogCommand(out, runner, client), preparationCommand("inspect", out, preparation), preparationCommand("prepare", out, preparation)},
+		Commands: []*cli.Command{fontCommand("find", out, host, client, preparation), fontCommand("obtain", out, host, client, preparation), fontCommand("export", out, host, client, preparation), catalogCommand(out, runner, client), preparationCommand("inspect", out, preparation), preparationCommand("prepare", out, preparation)},
 	}
 }
 
-func fontCommand(name string, out io.Writer, host systemfont.IO, client *http.Client) *cli.Command {
+func fontCommand(name string, out io.Writer, host systemfont.IO, client *http.Client, preparation fontfind.PreparationRunner) *cli.Command {
 	usage := map[string]string{
 		"find":   "Match ordered preferences and report the selected resource",
 		"obtain": "Load a selected static font into memory and report its byte count",
@@ -83,9 +83,12 @@ func fontCommand(name string, out io.Writer, host systemfont.IO, client *http.Cl
 		&cli.StringSliceFlag{Name: "slant", Usage: "upright, italic or oblique; repeat in preference order"},
 		&cli.StringFlag{Name: "generics", Usage: "JSON family-to-generic-memberships FILE", TakesFile: true, OnlyOnce: true},
 		&cli.BoolFlag{Name: "json", Usage: "Print a structured JSON result"},
+		&cli.BoolFlag{Name: "prepare", Usage: "Include preparable collection/variable faces; inspect relevant catalog files"},
+		&cli.StringSliceFlag{Name: "axis", Usage: "Explicit TAG=VALUE constraint (requires --prepare); repeat for axes"},
 	}
 	if name != "find" {
 		flags = append(flags,
+			&cli.StringFlag{Name: "fonttools-python", Usage: "Explicit Python with FontTools for --prepare variable instancing", OnlyOnce: true},
 			&cli.BoolFlag{Name: "cache", Usage: "Store obtained local fonts in the managed cache (Google fonts always use it)"},
 			&cli.StringFlag{Name: "cache-dir", Usage: "Explicit host cache directory; implies --cache", OnlyOnce: true},
 			&cli.StringFlag{Name: "cache-app-key", Value: "fontfind", Usage: "Cache app key; exclusive with --cache-dir; implies --cache when supplied", OnlyOnce: true},
@@ -109,6 +112,20 @@ func fontCommand(name string, out io.Writer, host systemfont.IO, client *http.Cl
 			}
 			if name == "export" && strings.TrimSpace(c.String("output")) == "" {
 				return fmt.Errorf("export requires --output FILE")
+			}
+			if !c.Bool("prepare") && (c.IsSet("axis") || c.IsSet("fonttools-python")) {
+				return fmt.Errorf("--axis and --fonttools-python require --prepare")
+			}
+			axes, err := axisFlags(c.StringSlice("axis"))
+			if err != nil {
+				return err
+			}
+			var backend *fontfind.FontToolsBackend
+			if c.IsSet("fonttools-python") {
+				if strings.TrimSpace(c.String("fonttools-python")) == "" {
+					return fmt.Errorf("--fonttools-python requires an interpreter")
+				}
+				backend = &fontfind.FontToolsBackend{Python: c.String("fonttools-python"), Runner: preparation}
 			}
 			var cache *fontfind.Cache
 			if name != "find" {
@@ -144,7 +161,12 @@ func fontCommand(name string, out io.Writer, host systemfont.IO, client *http.Cl
 			if err != nil {
 				return err
 			}
-			result, err := systemfont.MatchCatalogs(ctx, request, options, host)
+			var result matching.Result
+			if c.Bool("prepare") {
+				result, err = systemfont.MatchCatalogsForPreparation(ctx, request, options, systemfont.PreparationOptions{Axes: axes}, host)
+			} else {
+				result, err = systemfont.MatchCatalogs(ctx, request, options, host)
+			}
 			if err != nil {
 				return err
 			}
@@ -158,9 +180,16 @@ func fontCommand(name string, out io.Writer, host systemfont.IO, client *http.Cl
 			if name != "find" {
 				var font *fontfind.ObtainedFont
 				var cached fontfind.CacheResult
+				var prepared *fontfind.PreparedFont
 				remote := result.Font.Provenance().Source == fontfind.SourceRemote
 				managed := remote || c.Bool("cache") || c.IsSet("cache-dir") || c.IsSet("cache-app-key")
-				if remote {
+				if result.Preparation != nil {
+					prepared, err = result.Preparation.Prepare(ctx, result.Font, backend, cache)
+					if err == nil {
+						font = prepared.Font
+						cached = fontfind.CacheResult{Font: font, Path: prepared.CachePath, Hit: prepared.CacheHit}
+					}
+				} else if remote {
 					if cache == nil {
 						cache, err = fontfind.NewCache(fontfind.CacheOptions{})
 						if err != nil {
@@ -179,6 +208,10 @@ func fontCommand(name string, out io.Writer, host systemfont.IO, client *http.Cl
 					return err
 				}
 				obtained = &obtainedReport{ByteCount: font.Size()}
+				if prepared != nil {
+					resource, actual := preparationResource(font.Source()), preparationActual(prepared.Actual)
+					obtained.Resource, obtained.Actual, obtained.Backend = &resource, &actual, prepared.Backend
+				}
 				if managed {
 					obtained.CachedPath, obtained.CacheHit = cached.Path, &cached.Hit
 				}

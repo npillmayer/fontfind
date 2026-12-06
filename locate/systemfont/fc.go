@@ -91,6 +91,14 @@ func parseNumericRow(line string) (candidate, error) {
 		c.problem = fmt.Errorf("%w: font collection", fontfind.ErrUnsupported)
 	}
 	c.supportKnown = indexErr == nil && varErr == nil && index == 0 && !variable && !collectionPath(file)
+	if indexErr != nil || varErr != nil {
+		c.preparationProblem = fontfind.ErrUnverified
+	} else {
+		face := int(index & 0xffff)
+		c.preparationIndex = &face
+		c.variableDesign = variable || index>>16 != 0
+		c.needsInspection = index != 0 || variable || collectionPath(file)
+	}
 	return c, nil
 }
 
@@ -101,10 +109,11 @@ func parseLegacyRow(line string) (candidate, error) {
 		return candidate{}, fmt.Errorf("unrecognized legacy fc-list record; export %s", fontconfigHeader)
 	}
 	c := candidate{
-		path:        strings.TrimSpace(line[:sep]),
-		attributes:  fontfind.Attributes{Family: strings.TrimSpace(line[sep+2 : style])},
-		legacyStyle: strings.TrimSpace(line[style+7:]),
-		problem:     fontfind.ErrUnverified,
+		path:               strings.TrimSpace(line[:sep]),
+		attributes:         fontfind.Attributes{Family: strings.TrimSpace(line[sep+2 : style])},
+		legacyStyle:        strings.TrimSpace(line[style+7:]),
+		problem:            fontfind.ErrUnverified,
+		preparationProblem: fontfind.ErrUnverified,
 	}
 	if collectionPath(c.path) {
 		c.problem = fmt.Errorf("%w: font collection", fontfind.ErrUnsupported)

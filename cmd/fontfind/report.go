@@ -11,18 +11,22 @@ import (
 )
 
 type report struct {
-	Confidence  matching.Confidence `json:"confidence"`
-	Explanation string              `json:"explanation"`
-	Actual      *actualReport       `json:"actual,omitempty"`
-	Resource    *resourceReport     `json:"resource,omitempty"`
-	Obtained    *obtainedReport     `json:"obtained,omitempty"`
+	Confidence  matching.Confidence       `json:"confidence"`
+	Explanation string                    `json:"explanation"`
+	Actual      *actualReport             `json:"actual,omitempty"`
+	Resource    *resourceReport           `json:"resource,omitempty"`
+	Obtained    *obtainedReport           `json:"obtained,omitempty"`
+	Preparation *fontfind.PreparationPlan `json:"preparation,omitempty"`
 }
 
 type obtainedReport struct {
-	ByteCount    int    `json:"byte_count"`
-	ExportedPath string `json:"exported_path,omitempty"`
-	CachedPath   string `json:"cached_path,omitempty"`
-	CacheHit     *bool  `json:"cache_hit,omitempty"`
+	ByteCount    int             `json:"byte_count"`
+	ExportedPath string          `json:"exported_path,omitempty"`
+	CachedPath   string          `json:"cached_path,omitempty"`
+	CacheHit     *bool           `json:"cache_hit,omitempty"`
+	Resource     *resourceReport `json:"resource,omitempty"`
+	Actual       *actualReport   `json:"actual,omitempty"`
+	Backend      string          `json:"backend,omitempty"`
 }
 
 type actualReport struct {
@@ -45,7 +49,7 @@ func printResult(out io.Writer, result matching.Result, asJSON bool) error {
 }
 
 func printOperationResult(out io.Writer, result matching.Result, asJSON bool, obtained *obtainedReport) error {
-	r := report{Confidence: result.Confidence, Explanation: result.Explanation, Obtained: obtained}
+	r := report{Confidence: result.Confidence, Explanation: result.Explanation, Obtained: obtained, Preparation: result.Preparation}
 	if result.Confidence != matching.None {
 		a := result.Actual
 		r.Actual = &actualReport{}
@@ -94,6 +98,15 @@ func printOperationResult(out io.Writer, result matching.Result, asJSON bool, ob
 		}
 		if obtained.ExportedPath != "" {
 			fmt.Fprintf(&text, "Exported: %s\n", obtained.ExportedPath)
+		}
+	}
+	if r.Preparation != nil {
+		fmt.Fprintf(&text, "Preparation: face %d\n", r.Preparation.FaceIndex)
+		for _, a := range r.Preparation.Axes {
+			fmt.Fprintf(&text, "  %s=%g\n", a.Tag, a.Value)
+		}
+		if len(r.Preparation.Axes) > 0 {
+			fmt.Fprintln(&text, "Requires explicit FontTools interpreter when obtaining.")
 		}
 	}
 	_, err := io.WriteString(out, text.String())

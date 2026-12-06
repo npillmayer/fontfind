@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/npillmayer/fontfind"
+	"github.com/npillmayer/fontfind/matching"
 	"github.com/urfave/cli/v3"
 )
 
@@ -53,17 +54,10 @@ func preparationCommand(name string, out io.Writer, runner fontfind.PreparationR
 					}
 					options.FaceIndex = &index
 				}
-				options.Axes = map[string]float64{}
-				for _, arg := range c.StringSlice("axis") {
-					tag, value, ok := strings.Cut(arg, "=")
-					n, err := strconv.ParseFloat(value, 64)
-					if !ok || len(tag) != 4 || err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-						return fmt.Errorf("--axis requires a four-character TAG and finite VALUE")
-					}
-					if _, exists := options.Axes[tag]; exists {
-						return fmt.Errorf("duplicate axis %q", tag)
-					}
-					options.Axes[tag] = n
+				var err error
+				options.Axes, err = axisFlags(c.StringSlice("axis"))
+				if err != nil {
+					return err
 				}
 				if c.IsSet("fonttools-python") {
 					if strings.TrimSpace(c.String("fonttools-python")) == "" {
@@ -130,6 +124,22 @@ func preparationCommand(name string, out io.Writer, runner fontfind.PreparationR
 			}
 			return nil
 		}}
+}
+
+func axisFlags(args []string) (map[string]float64, error) {
+	axes := map[string]float64{}
+	for _, arg := range args {
+		tag, value, ok := strings.Cut(arg, "=")
+		n, err := strconv.ParseFloat(value, 64)
+		if !ok || len(tag) != 4 || err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, fmt.Errorf("--axis requires a four-character TAG and finite VALUE")
+		}
+		if _, exists := axes[tag]; exists {
+			return nil, fmt.Errorf("duplicate axis %q", tag)
+		}
+		axes[tag] = n
+	}
+	return axes, matching.ValidateAxes(axes)
 }
 
 func preparationResource(font fontfind.ScalableFont) resourceReport {
