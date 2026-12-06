@@ -28,8 +28,11 @@ type FaceInfo struct {
 	Actual Attributes `json:"actual"`
 	// Families includes available typographic and legacy family names.
 	Families []string `json:"families,omitempty"`
-	Outline  string   `json:"outline"`
-	Axes     []Axis   `json:"axes,omitempty"`
+	// PostScriptName is a unique, valid name ID 6 read independently of outline
+	// parsing. Empty means absent, malformed, conflicting or unsupported encoding.
+	PostScriptName string `json:"postscript_name,omitempty"`
+	Outline        string `json:"outline"`
+	Axes           []Axis `json:"axes,omitempty"`
 	// PreparationError reports unsupported/malformed outlines for this face,
 	// without preventing inspection of other faces in the same container.
 	PreparationError error `json:"-"`
@@ -333,6 +336,7 @@ func describeFace(data []byte, index int) (FaceInfo, error) {
 	if err != nil {
 		return info, err
 	}
+	info.PostScriptName = readPostScriptName(tables["name"])
 	switch {
 	case tables["CFF2"] != nil:
 		info.Outline = "cff2"

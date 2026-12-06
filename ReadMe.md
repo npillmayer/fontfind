@@ -225,6 +225,29 @@ must be recreated after refresh; `MatchCatalogs` reloads on each call. See the
 [refresh contract](doc/tyse-font-discovery-and-instancing.md#explicit-catalog-refresh-implemented)
 for path handling, replacement guarantees and controlled tests.
 
+### Catalog import and inspection
+
+```sh
+fontfind catalog inspect --provider macos --input saved/fonts.json --json
+fontfind catalog import --provider windows --input exported/fonts.json --app-key myapp
+fontfind catalog import --provider google --input saved/google.json --output project/google.json
+```
+
+`systemfont.InspectCatalog(ctx, source, hostIO)` reports the saved reader's
+records and their metadata problems without opening fonts. Unknown weights and
+slants remain unknown; CLI JSON uses `null`. The reported resource paths/URLs
+are catalog facts, not confirmed local paths. Top-level `fontfind inspect`
+continues to inspect a font file; `catalog inspect` inspects saved metadata.
+
+`systemfont.ImportCatalog(ctx, options, hostIO)` validates a saved catalog and
+publishes its exact original bytes using refresh's destination and replacement
+rules. Unsupported entries remain present, and resource paths are never rewritten.
+Source IO may be virtual; destination writes use the host filesystem. All four
+providers are supported without executing exporters or accessing the network.
+Both commands exit 0 on success (including empty catalogs and inspection
+diagnostics), or 2 on error. See the
+[import and inspection contract](doc/tyse-font-discovery-and-instancing.md#catalog-import-and-inspection-implemented).
+
 ### Managed caching and Google Fonts
 
 ```go
@@ -313,6 +336,9 @@ plus `systemfont.PreparationOptions{Axes: ...}` for explicit axis constraints.
 It inspects relevant catalog files, without running helpers or downloading fonts.
 Family preferences are required; unknown generic membership cannot trigger reads
 of every font. Google catalogs continue to supply ordinary static variants.
+macOS collections require enabled typeface `_name` records that uniquely identify
+file PostScript names; family equality alone cannot admit disabled siblings.
+Unresolved or malformed enabled faces remain errors even beside a valid match.
 
 ```go
 result, err := systemfont.MatchCatalogsForPreparation(ctx, request, catalogs,

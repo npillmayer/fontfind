@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/npillmayer/fontfind"
+	"github.com/npillmayer/fontfind/internal/catalogjson"
 	"github.com/npillmayer/fontfind/internal/fontcache"
 	"github.com/npillmayer/fontfind/matching"
 )
@@ -42,6 +43,21 @@ type catalogEntry struct {
 func ValidateCatalog(data []byte) (int, error) {
 	entries, err := parseCatalog(data)
 	return len(entries), err
+}
+
+// InspectCatalog reports saved Google variants without downloads or scoped
+// matching. Unsupported variants remain records with Problems; malformed
+// catalogs return an error. Resource retains the original URL, not a cache path.
+func InspectCatalog(data []byte) ([]fontfind.CatalogRecord, error) {
+	entries, err := parseCatalog(data)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]fontfind.CatalogRecord, 0, len(entries))
+	for _, row := range entries {
+		records = append(records, fontfind.CatalogRecord{Resource: row.entry.Font.Provenance().Origin, Attributes: row.entry.Actual, Problem: row.problem})
+	}
+	return records, nil
 }
 
 // CatalogEntries reads saved JSON and admits candidates in the request's family
@@ -131,8 +147,8 @@ func parseCatalog(data []byte) ([]catalogEntry, error) {
 	invalid := func(message string) ([]catalogEntry, error) {
 		return nil, fmt.Errorf("%w: Google catalog: %s", fontfind.ErrInvalidCatalog, message)
 	}
-	if err := json.Unmarshal(data, &catalog); err != nil {
-		return invalid(err.Error())
+	if err := catalogjson.Unmarshal(data, &catalog); err != nil {
+		return nil, fmt.Errorf("%w: Google catalog: %w", fontfind.ErrInvalidCatalog, err)
 	}
 	if catalog.Items == nil {
 		return invalid("items array required")

@@ -35,7 +35,7 @@ func preparationCatalogFixture(t *testing.T, provider fontfind.Provider) (*catal
 	case fontfind.ProviderFontconfig:
 		data = []byte(fontconfigHeader + "\n" + file + "\tFixture First\t80\t0\t0\tfalse\n" + file + "\tFixture Second\t200\t0\t1\tfalse\n" + file + "\tFixture Variable\t80\t0\t2\tfalse\n" + file + "\tFixture Variable\t200\t0\t65538\tfalse\n" + file + "\tFixture Variable\t[0 210]\t0\t2147483650\ttrue\n/other/unused.ttc\tUnrelated\t80\t0\t0\tfalse\n")
 	case fontfind.ProviderMacOS:
-		data = []byte(`{"SPFontsDataType":[{"path":"/fonts/collection.ttc","enabled":"yes","valid":"yes","typefaces":[{"family":"Fixture First","enabled":"yes","valid":"yes"},{"family":"Fixture Second","enabled":"yes","valid":"yes"},{"family":"Fixture Variable","enabled":"yes","valid":"yes"}]},{"path":"/other/unused.ttc","enabled":"yes","valid":"yes","typefaces":[{"family":"Unrelated","enabled":"yes","valid":"yes"}]}]}`)
+		data = []byte(`{"SPFontsDataType":[{"path":"/fonts/collection.ttc","enabled":"yes","valid":"yes","typefaces":[{"_name":"FixtureFirst","family":"Fixture First","enabled":"yes","valid":"yes"},{"_name":"FixtureSecond","family":"Fixture Second","enabled":"yes","valid":"yes"},{"_name":"FixtureVariable","family":"Fixture Variable","enabled":"yes","valid":"yes"}]},{"path":"/other/unused.ttc","enabled":"yes","valid":"yes","typefaces":[{"family":"Unrelated","enabled":"yes","valid":"yes"}]}]}`)
 	case fontfind.ProviderWindows:
 		file = "C:/fonts/collection.ttc"
 		var faces []windowsFace

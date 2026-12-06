@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -24,6 +26,80 @@ func preparationCLICatalog(t *testing.T, input, family, index, variable string) 
 		t.Fatal(err)
 	}
 	return "fontconfig:" + file
+}
+
+func TestMacPreparationCLIRespectsActiveTypeface(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprint("malformed=", broken), func(t *testing.T) {
+			input := prepCLIFile(t, "collection.ttc")
+			data, err := os.ReadFile(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Give the two static fixture faces a shared family, preserving their
+			// distinct PostScript names (FixtureFirst and FixtureSecond).
+			unicodeASCII := func(s string) []byte {
+				b := make([]byte, 2*len(s))
+				for i := range s {
+					b[2*i+1] = s[i]
+				}
+				return b
+			}
+			data = bytes.ReplaceAll(data, []byte("Fixture Second"), []byte("Fixture First "))
+			data = bytes.ReplaceAll(data, unicodeASCII("Fixture Second"), unicodeASCII("Fixture First "))
+			enabled, weight := "no", "700"
+			if broken {
+				enabled, weight = "yes", "400"
+				off := int(binary.BigEndian.Uint32(data[16:20]))
+				for i := 0; i < int(binary.BigEndian.Uint16(data[off+4:off+6])); i++ {
+					r := data[off+12+16*i : off+28+16*i]
+					if string(r[:4]) == "maxp" {
+						binary.BigEndian.PutUint32(r[12:16], 5)
+					}
+				}
+			}
+			if err = os.WriteFile(input, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			catalog := filepath.Join(t.TempDir(), "fonts.json")
+			saved := map[string]any{"SPFontsDataType": []any{map[string]any{"path": input, "enabled": "yes", "valid": "yes", "typefaces": []any{
+				map[string]string{"_name": "FixtureFirst", "family": "Fixture First", "enabled": "yes", "valid": "yes"},
+				map[string]string{"_name": "FixtureSecond", "family": "Fixture First", "enabled": enabled, "valid": "yes"},
+			}}}}
+			b, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(catalog, b, 0600); err != nil {
+				t.Fatal(err)
+			}
+			runner := func(context.Context, string, ...string) ([]byte, error) {
+				t.Fatal("matching failure ran backend")
+				return nil, nil
+			}
+			for _, command := range []string{"find", "export"} {
+				args := []string{command, "--prepare", "--catalog", "macos:" + catalog, "--family", "Fixture First", "--weight", weight, "--json"}
+				output := filepath.Join(t.TempDir(), "output.ttf")
+				if command == "export" {
+					args = append(args, "--output", output)
+				}
+				code, out, stderr := invokePreparation(t, runner, args...)
+				if broken {
+					if code != 2 || out != "" || !strings.Contains(stderr, "maxp") {
+						t.Fatal(code, out, stderr)
+					}
+				} else {
+					var r report
+					if code != 1 || stderr != "" || json.Unmarshal([]byte(out), &r) != nil || r.Confidence != matching.None {
+						t.Fatal(code, out, stderr)
+					}
+				}
+				if _, err = os.Stat(output); !os.IsNotExist(err) {
+					t.Fatal("unsuccessful selection published output", err)
+				}
+			}
+		})
+	}
 }
 
 func TestPreparationAwareFindObtainExport(t *testing.T) {

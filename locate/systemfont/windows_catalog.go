@@ -2,7 +2,6 @@ package systemfont
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/npillmayer/fontfind"
+	"github.com/npillmayer/fontfind/internal/catalogjson"
 )
 
 // The exporter checks container/face support while reading WPF metadata. Pointer
@@ -39,7 +39,7 @@ type windowsFace struct {
 
 func parseWindowsCatalog(data []byte) ([]candidate, error) {
 	var saved windowsCatalog
-	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &saved); err != nil {
+	if err := catalogjson.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &saved); err != nil {
 		return nil, fmt.Errorf("%w: %w", fontfind.ErrInvalidCatalog, err)
 	}
 	if saved.Version != 1 || saved.Fonts == nil {

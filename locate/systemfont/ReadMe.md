@@ -323,13 +323,37 @@ Both resolver pipelines retain provider failures if resolution fails. A strict
 pipeline accepts only exact evidence and keeps its cache keys separate from
 legacy best-effort requests. Fallback objects retain a non-nil lookup error.
 
+## Catalog import and inspection
+
+`InspectCatalog(ctx, CatalogSource{Provider: ..., Path: ...}, hostIO)` reads one
+saved catalog and returns metadata records with per-record problems. It opens
+no font files; macOS weight/slant therefore remain unknown. Records preserve
+unsupported candidates, Windows aliases/scopes and active macOS typeface names.
+Reported paths/URLs are catalog facts, not confirmed local paths.
+
+`ImportCatalog(ctx, ImportOptions{Source: ..., OutputPath: ...}, hostIO)` validates
+and publishes the original bytes, retaining unsupported entries and original
+resource paths. Use `AppKey` instead of `OutputPath` for refresh's config locations.
+Both APIs support fontconfig, macOS, Windows and Google catalogs on every host.
+Source reads use the supplied IO; nil uses OS IO. Destination writes use the host
+filesystem, with refresh's shared staging/replacement guarantees. Neither API
+runs exporters, scans directories or accesses the network. Cached locators must
+be recreated after import. CLI equivalents are `fontfind catalog import` and
+`fontfind catalog inspect`; both require `--provider` and `--input`.
+See the [full contract and controlled tests](../../doc/tyse-font-discovery-and-instancing.md#catalog-import-and-inspection-implemented).
+
 ## Best effort and resource lifetime
 
 The opt-in `MatchCatalogsForPreparation` API also admits inspected static
 collection faces and ordinary TrueType variable designs. It requires family
 preferences and reads only associated candidates or known generic members.
-Fontconfig/Windows face indexes and macOS family associations select concrete
-faces; separate families within a collection retain separate classifications.
+Fontconfig/Windows face indexes and macOS typeface identities select concrete
+faces. For a macOS collection, each enabled, valid `_name` must match one unique
+PostScript name in the file; family names are checked separately. Disabled,
+invalid and unlisted same-family siblings are excluded. Missing/stale identities
+fail as unverified, duplicate file identities as ambiguous, and enabled malformed
+or unsupported faces retain their errors even alongside a healthy match.
+Separate families within a collection retain separate classifications.
 `PreparationOptions.Axes` supplies optional hard coordinate constraints. The
 returned `matching.Result.Preparation` can be executed with `plan.Prepare`, using
 explicit backend/cache policy. Matching never invokes FontTools. Plans check the

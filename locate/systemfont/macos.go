@@ -1,12 +1,12 @@
 package systemfont
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/npillmayer/fontfind"
+	"github.com/npillmayer/fontfind/internal/catalogjson"
 )
 
 // Saved system_profiler -json SPFontsDataType schema. Style, fullname, and
@@ -29,7 +29,7 @@ func parseMacOS(data []byte) ([]candidate, error) {
 	var saved struct {
 		Files []macFile `json:"SPFontsDataType"`
 	}
-	if err := json.Unmarshal(data, &saved); err != nil {
+	if err := catalogjson.Unmarshal(data, &saved); err != nil {
 		return nil, fmt.Errorf("%w: %w", fontfind.ErrInvalidCatalog, err)
 	}
 	if saved.Files == nil {
@@ -51,7 +51,7 @@ func parseMacOS(data []byte) ([]candidate, error) {
 			return nil, fmt.Errorf("%w: enabled font has no file path", fontfind.ErrInvalidCatalog)
 		}
 		for face := range faces {
-			c := candidate{path: file.Path, attributes: fontfind.Attributes{Family: face.Family}}
+			c := candidate{path: file.Path, attributes: fontfind.Attributes{Family: face.Family}, macTypefaceName: face.Name}
 			if collectionPath(file.Path) || len(faces) > 1 {
 				c.problem = fmt.Errorf("%w: collection or multiple faces in one file", fontfind.ErrUnsupported)
 			}

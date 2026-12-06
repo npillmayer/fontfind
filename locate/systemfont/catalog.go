@@ -28,6 +28,7 @@ type candidate struct {
 	needsInspection    bool
 	variableDesign     bool
 	preparationCount   *int
+	macTypefaceName    string // saved _name; preparation-only PostScript identity
 }
 
 type catalog struct {

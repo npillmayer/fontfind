@@ -15,7 +15,7 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-func catalogCommand(out io.Writer, runner systemfont.CommandRunner, client *http.Client) *cli.Command {
+func catalogCommand(out io.Writer, host systemfont.IO, runner systemfont.CommandRunner, client *http.Client) *cli.Command {
 	return &cli.Command{
 		Name: "catalog", Usage: "Manage saved font catalogs",
 		OnUsageError: func(_ context.Context, _ *cli.Command, err error, _ bool) error { return err },
@@ -75,7 +75,7 @@ func catalogCommand(out io.Writer, runner systemfont.CommandRunner, client *http
 				}
 				return nil
 			},
-		}},
+		}, catalogFileCommand("import", out, host), catalogFileCommand("inspect", out, host)},
 	}
 }
 

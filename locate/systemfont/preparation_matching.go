@@ -127,7 +127,14 @@ func preparationEntries(ctx context.Context, request matching.Request, options P
 		}
 	}
 	var entries []matching.Entry
-	associated := map[string]bool{}
+	var macFaces map[int][]string
+	if provider == fontfind.ProviderMacOS {
+		var err error
+		macFaces, err = macOSPreparationFaces(ctx, group, info)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	for _, face := range info.Faces {
 		if first.preparationIndex != nil && face.Index != *first.preparationIndex {
 			continue
@@ -137,13 +144,7 @@ func preparationEntries(ctx context.Context, request matching.Request, options P
 		}
 		faceNames := names
 		if provider == fontfind.ProviderMacOS {
-			faceNames = nil
-			for _, name := range names {
-				if sameInspectedFace(ctx, name, face) {
-					faceNames = append(faceNames, name)
-					associated[name] = true
-				}
-			}
+			faceNames = macFaces[face.Index]
 			if len(faceNames) == 0 {
 				continue
 			}
@@ -189,26 +190,52 @@ func preparationEntries(ctx context.Context, request matching.Request, options P
 		}
 		entries = append(entries, entry)
 	}
-	if provider == fontfind.ProviderMacOS {
-		for _, name := range names {
-			if associated[name] {
-				continue
+	return entries, ctx.Err()
+}
+
+// Resolve every enabled catalog record before ranking any faces from this
+// family. Family equality alone cannot identify enabled members of a collection.
+// Unlisted/disabled faces never enter the returned map, even with the same family.
+func macOSPreparationFaces(ctx context.Context, group []candidate, info fontfind.FontInspection) (map[int][]string, error) {
+	selected := map[int][]string{}
+	for _, c := range group {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		index := -1
+		if c.macTypefaceName == "" {
+			// A single-face resource cannot hide an inactive sibling. Preserve
+			// family association for older standalone catalogs without _name.
+			if info.Collection || len(info.Faces) != 1 {
+				return nil, fmt.Errorf("%w: collection typeface in family %q lacks _name", fontfind.ErrUnverified, c.attributes.Family)
 			}
-			generics, err := memberships(assignments, []string{name})
-			if err != nil {
-				return nil, err
-			}
-			probe := matching.Entry{Font: f, Actual: fontfind.Attributes{Family: name}, Generics: generics}
-			scope, err := matching.Match(ctx, matching.Request{Families: request.Families}, []matching.Entry{probe})
-			if err != nil {
-				return nil, err
-			}
-			if scope.Confidence != matching.None {
-				return fail(fmt.Errorf("%w: catalog family %q absent from inspected file", fontfind.ErrUnverified, name))
+			index = 0
+		} else {
+			for i, face := range info.Faces {
+				if face.PostScriptName != c.macTypefaceName {
+					continue
+				}
+				if index >= 0 {
+					return nil, fmt.Errorf("%w: multiple faces have PostScript name %q", fontfind.ErrAmbiguous, c.macTypefaceName)
+				}
+				index = i
 			}
 		}
+		if index < 0 {
+			return nil, fmt.Errorf("%w: enabled typeface %q is absent or has unreadable identity", fontfind.ErrUnverified, c.macTypefaceName)
+		}
+		face := info.Faces[index]
+		if face.PreparationError != nil {
+			return nil, face.PreparationError
+		}
+		if !sameInspectedFace(ctx, c.attributes.Family, face) {
+			return nil, fmt.Errorf("%w: catalog family %q does not identify typeface %q", fontfind.ErrUnverified, c.attributes.Family, c.macTypefaceName)
+		}
+		if !slices.Contains(selected[face.Index], c.attributes.Family) {
+			selected[face.Index] = append(selected[face.Index], c.attributes.Family)
+		}
 	}
-	return entries, ctx.Err()
+	return selected, nil
 }
 
 func sameInspectedFace(ctx context.Context, name string, face fontfind.FaceInfo) bool {

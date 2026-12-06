@@ -134,6 +134,14 @@ func refreshCatalog(ctx context.Context, options RefreshOptions, runner CommandR
 	if err = errors.Join(err, ctx.Err()); err != nil {
 		return fail("validate refresh", err)
 	}
+	return publishCatalog(ctx, options.Provider, destination, data, count, "refresh", ops)
+}
+
+// Shared by refresh and import: publication never runs exporters or changes bytes.
+func publishCatalog(ctx context.Context, provider fontfind.Provider, destination string, data []byte, count int, operation string, ops refreshOps) (result RefreshResult, err error) {
+	fail := func(op string, err error) (RefreshResult, error) {
+		return RefreshResult{}, failure(provider, op, destination, err)
+	}
 	dir, name := filepath.Split(destination)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fail("catalog directory", err)
@@ -147,11 +155,11 @@ func refreshCatalog(ctx context.Context, options RefreshOptions, runner CommandR
 		return fail("destination", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return fail("refresh", err)
+		return fail(operation, err)
 	}
 	file, err := ops.createTemp(dir, ".fontfind-catalog-*.tmp")
 	if err != nil {
-		return fail("stage refresh", err)
+		return fail("stage "+operation, err)
 	}
 	closed, published := false, false
 	defer func() {
@@ -163,37 +171,37 @@ func refreshCatalog(ctx context.Context, options RefreshOptions, runner CommandR
 			cleanup = errors.Join(cleanup, ops.remove(file.Name()))
 		}
 		if cleanup != nil {
-			err = errors.Join(err, failure(options.Provider, "refresh cleanup", file.Name(), cleanup))
+			err = errors.Join(err, failure(provider, operation+" cleanup", file.Name(), cleanup))
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return fail("stage refresh", err)
+		return fail("stage "+operation, err)
 	}
 	n, err := file.Write(data)
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
 	}
 	if err = errors.Join(err, ctx.Err()); err != nil {
-		return fail("write refresh", err)
+		return fail("write "+operation, err)
 	}
 	if err := errors.Join(file.Sync(), ctx.Err()); err != nil {
-		return fail("sync refresh", err)
+		return fail("sync "+operation, err)
 	}
 	closed = true
 	if err := errors.Join(file.Close(), ctx.Err()); err != nil {
-		return fail("close refresh", err)
+		return fail("close "+operation, err)
 	}
 	if err := checkRefreshTarget(destination); err != nil {
 		return fail("destination", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return fail("publish refresh", err)
+		return fail("publish "+operation, err)
 	}
 	if err := ops.rename(file.Name(), destination); err != nil {
-		return fail("publish refresh", err)
+		return fail("publish "+operation, err)
 	}
 	published = true
-	return RefreshResult{Provider: options.Provider, Path: destination, Entries: count}, nil
+	return RefreshResult{Provider: provider, Path: destination, Entries: count}, nil
 }
 
 func generateCatalog(ctx context.Context, provider fontfind.Provider, runner CommandRunner) (data []byte, err error) {

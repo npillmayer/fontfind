@@ -338,71 +338,82 @@ func (f *faultyRefreshFile) Close() error {
 }
 
 func TestRefreshStagingAndPublicationFailures(t *testing.T) {
-	for _, stage := range []string{"create", "write", "short", "sync", "close", "rename", "cancel write", "cancel sync", "cancel close", "cleanup"} {
-		t.Run(stage, func(t *testing.T) {
-			destination := filepath.Join(t.TempDir(), "catalog")
-			old := []byte("previous catalog")
-			if err := os.WriteFile(destination, old, 0600); err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			broken := errors.New("controlled refresh failure")
-			ops := diskRefreshOps()
-			ops.createTemp = func(dir, pattern string) (refreshFile, error) {
-				if stage == "create" {
-					return nil, broken
+	for _, operation := range []string{"refresh", "import"} {
+		for _, stage := range []string{"create", "write", "short", "sync", "close", "rename", "cancel write", "cancel sync", "cancel close", "cleanup"} {
+			t.Run(operation+"/"+stage, func(t *testing.T) {
+				destination := filepath.Join(t.TempDir(), "catalog")
+				old := []byte("previous catalog")
+				if err := os.WriteFile(destination, old, 0600); err != nil {
+					t.Fatal(err)
 				}
-				f, err := os.CreateTemp(dir, pattern)
-				if err != nil {
-					return nil, err
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				broken := errors.New("controlled refresh failure")
+				ops := diskRefreshOps()
+				ops.createTemp = func(dir, pattern string) (refreshFile, error) {
+					if stage == "create" {
+						return nil, broken
+					}
+					f, err := os.CreateTemp(dir, pattern)
+					if err != nil {
+						return nil, err
+					}
+					w := &faultyRefreshFile{File: f}
+					switch stage {
+					case "write":
+						w.write = func(p []byte) (int, error) { n, _ := f.Write(p[:3]); return n, broken }
+					case "short":
+						w.write = func(p []byte) (int, error) { return f.Write(p[:3]) }
+					case "sync":
+						w.sync = func() error { return broken }
+					case "close":
+						w.close = func() error { return errors.Join(f.Close(), broken) }
+					case "cancel write":
+						w.write = func(p []byte) (int, error) { n, err := f.Write(p); cancel(); return n, err }
+					case "cancel sync":
+						w.sync = func() error { err := f.Sync(); cancel(); return err }
+					case "cancel close":
+						w.close = func() error { err := f.Close(); cancel(); return err }
+					}
+					return w, nil
 				}
-				w := &faultyRefreshFile{File: f}
-				switch stage {
-				case "write":
-					w.write = func(p []byte) (int, error) { n, _ := f.Write(p[:3]); return n, broken }
-				case "short":
-					w.write = func(p []byte) (int, error) { return f.Write(p[:3]) }
-				case "sync":
-					w.sync = func() error { return broken }
-				case "close":
-					w.close = func() error { return errors.Join(f.Close(), broken) }
-				case "cancel write":
-					w.write = func(p []byte) (int, error) { n, err := f.Write(p); cancel(); return n, err }
-				case "cancel sync":
-					w.sync = func() error { err := f.Sync(); cancel(); return err }
-				case "cancel close":
-					w.close = func() error { err := f.Close(); cancel(); return err }
+				ops.rename = func(string, string) error { return broken }
+				if stage == "cleanup" {
+					ops.remove = func(string) error { return fs.ErrPermission }
 				}
-				return w, nil
-			}
-			ops.rename = func(string, string) error { return broken }
-			if stage == "cleanup" {
-				ops.remove = func(string) error { return fs.ErrPermission }
-			}
-			runner := func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
-			got, err := refreshCatalog(ctx, RefreshOptions{Provider: fontfind.ProviderFontconfig, OutputPath: destination}, runner, ops)
-			want := broken
-			if stage == "short" {
-				want = io.ErrShortWrite
-			} else if strings.HasPrefix(stage, "cancel") {
-				want = context.Canceled
-			}
-			if got != (RefreshResult{}) || !errors.Is(err, want) {
-				t.Fatalf("staging failure: %+v, %v", got, err)
-			}
-			if stage == "cleanup" {
-				if !errors.Is(err, fs.ErrPermission) {
-					t.Fatalf("cleanup error lost: %v", err)
+				runner := func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+				var got RefreshResult
+				var err error
+				if operation == "refresh" {
+					got, err = refreshCatalog(ctx, RefreshOptions{Provider: fontfind.ProviderFontconfig, OutputPath: destination}, runner, ops)
+				} else {
+					host, _ := managementSource([]byte(fontconfigHeader+"\n"), false)
+					var imported ImportResult
+					imported, err = importCatalog(ctx, ImportOptions{Source: CatalogSource{fontfind.ProviderFontconfig, "catalogs/saved"}, OutputPath: destination}, host, ops)
+					got = RefreshResult(imported)
 				}
-				data, _ := os.ReadFile(destination)
-				if !bytes.Equal(data, old) {
-					t.Fatal("old catalog changed")
+				want := broken
+				if stage == "short" {
+					want = io.ErrShortWrite
+				} else if strings.HasPrefix(stage, "cancel") {
+					want = context.Canceled
 				}
-			} else {
-				assertCatalogFile(t, destination, old)
-			}
-		})
+				if got != (RefreshResult{}) || !errors.Is(err, want) {
+					t.Fatalf("staging failure: %+v, %v", got, err)
+				}
+				if stage == "cleanup" {
+					if !errors.Is(err, fs.ErrPermission) {
+						t.Fatalf("cleanup error lost: %v", err)
+					}
+					data, _ := os.ReadFile(destination)
+					if !bytes.Equal(data, old) {
+						t.Fatal("old catalog changed")
+					}
+				} else {
+					assertCatalogFile(t, destination, old)
+				}
+			})
+		}
 	}
 }
 

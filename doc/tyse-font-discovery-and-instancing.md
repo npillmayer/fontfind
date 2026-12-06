@@ -1,6 +1,6 @@
 # fontfind: Find and Obtain Fonts for TySE
 
-**Status:** Saved-catalog matching, obtaining/export, refresh, managed caching, Google Fonts, targeted preparation and opt-in preparation-aware matching implemented in Go and CLI  
+**Status:** Saved-catalog matching, import/inspection/refresh, obtaining/export, managed caching, Google Fonts, targeted preparation and opt-in preparation-aware matching implemented in Go and CLI  
 **Date:** 2026-12-06
 
 ## Purpose
@@ -658,8 +658,8 @@ and flag equivalence, literal commas/keywords, JSON and human output, local and
 virtual provenance, empty/malformed input, help, output errors and exit codes.
 Static-font obtaining/export, explicit refresh, managed caching and Google Fonts
 integration and targeted preparation are implemented in the increments below.
-Preparation-aware catalog selection and further catalog/cache management remain
-later work.
+Preparation-aware catalog selection and catalog import/inspection are also
+implemented below. Cache lifecycle policies remain future work.
 
 Validated on 2026-12-05 after connecting the catalog readers and CLI:
 
@@ -903,6 +903,203 @@ All passed. The suites omit only the live Google Fonts network test and include
 the existing strict regression tests. The pure-Go suite needed build-cache access
 after a sandbox denial. Windows was cross-compiled; native Windows/WPF execution
 was not performed. Refresh tests use controlled catalog bytes and command runners.
+
+### Catalog import and inspection (implemented)
+
+`locate/systemfont` now exposes two explicit saved-file operations for all four
+providers: fontconfig, macOS, Windows and Google Fonts. Provider selection is
+required, independent of the current host platform. Neither operation runs an
+exporter, enumerates directories, reads font files, downloads fonts or refreshes
+metadata. The existing top-level `fontfind inspect` command still inspects a
+targeted **font file**; `fontfind catalog inspect` reads a **saved catalog**.
+
+```go
+source := systemfont.CatalogSource{
+    Provider: fontfind.ProviderMacOS,
+    Path:     "saved/fonts.json",
+}
+report, err := systemfont.InspectCatalog(ctx, source, hostIO)
+saved, err := systemfont.ImportCatalog(ctx, systemfont.ImportOptions{
+    Source: source,
+    AppKey: "myapp",
+}, hostIO)
+```
+
+Both APIs read exactly the supplied catalog through `systemfont.IO`; nil uses
+OS IO. `fs.ReadFileFS` is used when available; otherwise the file is opened,
+read through `IO.ReadAll`, and closed, with read and close errors preserved.
+There is no host fallback for virtual filesystems. Nil context is accepted;
+cancellation is checked between synchronous operations. Invalid input,
+filesystem errors, malformed catalogs and incomplete exports rejected by the
+existing readers return an error and a zero result. No partial catalog is
+reported or published after such a failure.
+
+JSON object members must be unique. Windows, macOS and Google catalog readers
+also reject multiple spellings that assign the same known schema field, as
+described in the validation correction below. Invalid catalogs fail before
+inspection results, matching or publication can succeed.
+
+`CatalogInspection` contains `Provider`, the original IO `Path`, and `Records`.
+Each `fontfind.CatalogRecord` contains:
+
+| Field | Meaning |
+| --- | --- |
+| `Resource` | Original catalog file path or Google URL, never a confirmed local path. |
+| `Attributes` | Reader-supplied family, OpenType/CSS numeric weight and slant; zero weight and empty slant mean unknown. |
+| `Scope` | Windows registration bitset, where supplied. |
+| `TypefaceName` | Saved macOS typeface identity, when supplied; not verified against font bytes. |
+| `Problem` | An error explaining unsupported, unverified or unavailable metadata, retaining `errors.Is/As` causes. |
+
+This is the existing reader's normalized view, not a dump of every exporter
+field. Windows localized family aliases count as separate records; macOS
+includes only enabled, valid typefaces. Records are sorted by resource, family,
+typeface name and remaining metadata for deterministic reporting. macOS weight
+and slant remain unknown, with an inspection-required diagnostic. Legacy
+fontconfig style labels do not become numeric metadata. A nil record problem
+means the catalog supplies sufficient ordinary static metadata; it does not
+certify freshness, file accessibility, valid bytes, uniqueness or an eventual
+strict match. Targeted preparation may resolve some reported problems.
+
+Unsupported/unverified records are successful inspection results, with their
+problems attached. They are never filtered to make the catalog appear usable.
+The inspection does not claim global catalog completeness beyond the existing
+reader checks or introduce an Observation/Evidence framework.
+
+`ImportOptions` accepts `Source` and either `OutputPath` or `AppKey`, never both.
+Destination rules are shared with refresh, including the default app key
+`fontfind`, single-component app keys, and `google/fonts.json` for Google.
+Source reads can be virtual; destination writes use an explicit host path or
+the host config directory. `ImportResult` contains `Provider`, absolute published
+`Path` and reader-record count `Entries`. Empty valid catalogs succeed with zero
+entries. Importing onto the same file is permitted.
+
+Import validates and publishes the same owned snapshot of the **original bytes**,
+including unsupported entries, inactive records, unknown exporter fields, BOMs
+and formatting. It does not reserialize inspection records, rewrite font paths,
+copy fonts, infer OS paths or make a machine-specific catalog portable.
+Importing also does not upgrade metadata confidence or change strict acceptance.
+
+Import and refresh share publication code: mode-0700 parents as needed,
+mode-0600 same-directory staging, complete write/sync/close before rename,
+rejection of final symlinks/non-regular destinations, and preservation of the
+previous catalog on read, validation or staging failure. `os.Rename` retains its
+platform guarantees, including no atomic replacement guarantee on non-Unix
+systems. There is no delete-first fallback. Cleanup errors are reported;
+created parents may remain. Concurrent publications have the same last-successful-
+rename behavior as refresh. Cancellation observed before rename prevents
+publication; late cancellation does not undo a successful rename. Cached strict
+locators/registries must be recreated; matching reloads catalogs per call.
+
+```sh
+fontfind catalog inspect --provider macos --input saved/fonts.json --json
+fontfind catalog import --provider windows --input exported/fonts.json --app-key myapp
+fontfind catalog import --provider google --input saved/google.json --output project/google.json --json
+```
+
+Both commands require `--provider` and `--input FILE`. Import accepts either
+`--output FILE` or explicit `--app-key`; without either it uses `fontfind`.
+Inspection requires an explicit source and has no implicit provider precedence.
+Both accept `--json` and a positive `--timeout` (default two minutes). Help and
+invalid arguments perform no catalog IO. Both exit 0 on success, including empty
+catalogs and inspections with record problems, and 2 on operation errors.
+
+Import text/JSON reports provider, saved path and entry count, matching refresh.
+Inspection JSON contains `provider`, `path`, `entries` and `records`; each record
+has `resource`, `actual`, optional `scope`, optional `typeface_name`, and optional
+`problem` with `kind` (`unsupported`, `unverified` or `error`) and `message`.
+Unknown attributes are JSON `null` and text `unknown`; empty records are `[]`.
+No `local_path` or matching confidence is fabricated. A report-write failure
+after import identifies the completed destination and does not undo publication.
+
+Permanent controlled tests cover all four saved formats, both filesystem read
+interfaces, no font/network/exporter IO, deterministic records, unknown numeric
+metadata, Windows aliases/scopes, macOS active identities, preserved Google URLs,
+unchanged raw bytes, default/custom destinations and same-file import. They
+exercise malformed/incomplete catalogs, missing sources, read/close errors,
+cancellation, caller-owned input mutation after validation, invalid destinations
+and destination symlinks. The existing staged-publication failure table now runs
+for both import and refresh, including create/write/short-write/sync/close/rename,
+cancellation and cleanup failures. Imported catalogs retain strict and matching
+rejection of unsupported siblings. CLI tests cover text/JSON reports, empty
+catalogs, help, argument validation, config defaults, virtual-source isolation,
+exit codes and report failures after publication.
+
+The module remains pure Go with no new dependencies. Matching, preparation,
+`ScalableFont.Path()` and the strict API retain their existing behavior. Directory
+enumeration remains host-based and is not used by these operations.
+
+Validated on 2026-12-06 after adding import and inspection:
+
+```sh
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+```
+
+Both passed, including the permanent catalog regressions and existing strict
+compatibility tests. The live Google test is omitted and external FontTools
+integration is opted out. Controlled tests use saved synthetic catalogs, virtual
+filesystems, temporary destinations and injected failures; no installed fonts,
+native exporters or network services are required.
+
+#### Conflicting catalog JSON fields (corrected)
+
+Review found that ordinary `encoding/json` decoding could discard contradictory
+metadata before validation. For example, a Windows record containing
+`"Variable": true, "Variable": false`, or an envelope containing
+`"Complete": false, "Complete": true`, could pass inspection and import, then
+produce an exact strict match. The existing readers supplied the last value;
+preserving the raw imported bytes alone did not preserve rejection of those
+conflicting facts.
+
+The three saved JSON readers now use a shared internal, standard-library-only
+decoder check. It retains JSON syntax, type and nesting-depth validation, then
+checks object-member assignments before any decoded catalog is used:
+
+- Repeated member names in any object are rejected, including nested metadata
+  and map entries. JSON escapes are decoded before comparing names.
+- Known schema fields use the same case-insensitive Unicode matching as Go's
+  JSON decoder. `Variable`/`variable`, `Status`/`ſtatus`, and escaped spellings
+  cannot assign the same field twice.
+- Even identical repeated assignments are rejected. There is no first-value,
+  last-value or value-merging policy for duplicate object members.
+- Distinct map keys and unknown extension fields remain case-sensitive, as in
+  their existing decoding. Separate records in arrays retain each reader's
+  existing duplicate-record and alias handling; they are not duplicate members.
+
+Conflicting fields return `ErrInvalidCatalog`, with provider/source context at
+the existing API boundaries. Import and refresh fail before destination staging
+and leave the previous catalog intact. Inspection returns no partial report;
+ordinary matching, preparation-aware matching and direct strict lookup also
+reject the catalog, without opening fonts or trying another source. CLI import
+and inspection exit 2 with diagnostics and no success output, for both text and
+JSON modes. The Windows UTF-8 BOM remains supported. Valid imports still preserve
+the exact original bytes, including extension metadata and array records.
+
+Permanent controlled tests exercise both overwrite orders, envelope flags and
+arrays, variable/support/face-count metadata, nested family aliases and Google
+file URLs, null assignments, case variants, escaped names and Unicode folds.
+They cover both catalog IO interfaces, import preservation, injected refresh
+responses and staging cleanup, inspection, both matching adapters, direct strict
+lookup and CLI reports. Positive tests retain valid duplicate records, distinct
+case-sensitive extension keys, unknown large numeric values, BOMs and exact
+strict matches. Decoder tests also cover syntax/type errors, trailing input,
+depth limits and fuzz seeds.
+
+The correction adds no dependencies or cgo. Public strict APIs, numeric matching
+rules, unsupported-candidate rejection, font resource paths and directory fallback
+are unchanged; contradictory JSON is now classified as an invalid catalog.
+
+Validated on 2026-12-06 after the correction:
+
+```sh
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+```
+
+Both full offline suites passed, including the new decoder, publication, strict
+lookup and CLI regressions. The live Google test is omitted and external
+FontTools integration remains opted out. Exporter and HTTP responses in the new
+tests are injected; no native exporter or live service is used.
 
 ### Managed caching and Google Fonts (implemented)
 
@@ -1282,10 +1479,13 @@ Admission and targeted reads:
   evidence, unsupported formats, unreadable records and general unsupported
   standalone statuses are not waived. Known collection/variation statuses may be
   resolved by inspection; inspected support and metadata still decide admission.
-- macOS has no face index. Available legacy/typographic family names associate
-  actual faces with catalog families; all associated faces participate, with
-  their own metadata. Different families sharing a collection are not aliases and
-  do not share generic classifications. No face-zero assumption is made.
+- macOS has no face index. For a collection, every enabled, valid typeface record
+  must supply `_name`, matching exactly one inspected PostScript name (name ID 6).
+  The catalog family is then checked against the face's available
+  legacy/typographic family names. Only those individually identified faces may
+  participate: disabled, invalid and unlisted siblings cannot become candidates
+  merely because they share a family. Different families sharing a collection
+  retain separate generic classifications. No face-zero assumption is made.
 - Indexed family disagreements, stale Windows face counts, conflicting known
   static metadata and missing macOS family associations fail. Variable design
   coordinates use fresh file metadata rather than catalog named-instance weights.
@@ -1386,6 +1586,57 @@ backends. The explicit integration used the already installed FontTools 4.51.0
 interpreter with synthetic fonts. Windows was cross-compiled, not executed
 natively. No Go dependencies or cgo requirements were added.
 
+#### macOS collection admission corrections (2026-12-06)
+
+Review exposed two gaps in family-only collection expansion: a disabled bold
+sibling could satisfy a weight request, and an enabled sibling with malformed
+outlines could lose its family metadata and be silently skipped beside a healthy
+match. Both are now covered by permanent controlled regressions.
+
+The saved `_name` is retained for preparation matching. Every enabled record in
+the requested family must resolve before ranking proceeds. Missing/stale names,
+unreadable identity metadata and family conflicts return `ErrUnverified`; a name
+shared by multiple file faces returns `ErrAmbiguous`. Repeated identical catalog
+records still collapse, and catalog order cannot decide which face is enabled.
+A collection without usable typeface identities is rejected rather than expanded
+by family. Older standalone catalogs without `_name` retain their family
+association, since a single-face resource cannot hide an inactive sibling. When
+a standalone record supplies `_name`, it is checked too.
+
+`FaceInfo.PostScriptName` is read directly from the bounded SFNT `name` table in
+pure Go, independently of renderer/outline parsing. Macintosh Roman and
+Unicode/Windows UTF-16BE identity records must agree on one valid ASCII PostScript
+identifier. Missing, malformed, conflicting or unsupported identity records leave
+it unknown. This allows an enabled face with a truncated `maxp` table, for example,
+to retain its identity and report the original `ErrInvalidFont`. Known unsupported
+enabled faces still return `ErrUnsupported`; neither failure can be hidden by a
+healthy alternative. Container structure checks continue to apply to the file.
+
+The change is confined to targeted inspection and preparation admission. Ordinary
+`MatchCatalogs`, strict resolvers, weight/slant authority, ranking, retained IO and
+path provenance keep their previous contracts. No dependency, cgo requirement,
+automatic helper execution or live-catalog test was added.
+
+Permanent tests cover enabled/disabled/invalid/unlisted same-family siblings,
+duplicate and reordered records, missing/stale/ambiguous identities, malformed
+enabled faces alongside a valid match, identifiable malformed inactive faces,
+family conflicts, standalone compatibility, ReadFile/Open-only virtual filesystems,
+strict rejection, extraction usability, name-table encodings/bounds/conflicts and
+CLI NONE/error reporting with no export or helper invocation. A fuzz target also
+checks the bounded PostScript identity reader.
+
+Validation after these corrections on 2026-12-06 — both full suites passed:
+
+```sh
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+GOOGLE_FONTS_API_KEY= FONTFIND_TEST_FONTTOOLS_PYTHON= CGO_ENABLED=0 go test ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=90s
+```
+
+These runs include the permanent library/CLI regressions, strict/legacy checks
+and fuzz seed cases. The pre-existing live Google test is skipped, and external
+FontTools execution remains opted out. No installed fonts or live catalogs are
+used by the new tests.
+
 ## References
 
 - [fontfind mission and existing APIs](../ReadMe.md)
@@ -1395,6 +1646,7 @@ natively. No Go dependencies or cgo requirements were added.
 - [urfave/cli/v3 package documentation](https://pkg.go.dev/github.com/urfave/cli/v3)
 - [FontTools instancer documentation](https://fonttools.readthedocs.io/en/latest/varLib/instancer.html)
 - [OpenType SFNT and collection structure](https://learn.microsoft.com/en-us/typography/opentype/spec/otff)
+- [OpenType name table and PostScript identity](https://learn.microsoft.com/en-us/typography/opentype/spec/name)
 - [Registered weight axis](https://learn.microsoft.com/en-us/typography/opentype/spec/dvaraxistag_wght)
 - [Registered italic axis](https://learn.microsoft.com/en-us/typography/opentype/spec/dvaraxistag_ital)
 - [Registered slant axis](https://learn.microsoft.com/en-us/typography/opentype/spec/dvaraxistag_slnt)
