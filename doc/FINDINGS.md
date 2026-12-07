@@ -1,185 +1,113 @@
-# Findings and Follow-ups
+# Reliability and open questions
 
-Updated December 4, 2026. Confirm source-inspection findings with reproductions
-before claiming fixes. Keep general fixes in fontfind, not application or TUI
-workarounds.
+These contracts complement the [discovery and preparation design](tyse-font-discovery-and-instancing.md)
+and the [strict matching and resource contracts](HANDOFFS.md). Open work is
+listed separately from the behavior callers can rely on.
 
-## 1. Promise Lifecycle: Fixed
+## Truthful outcomes
 
-The original unbuffered result channel blocked publication without a waiter.
-Repeated or concurrent awaits could return an empty font and nil error.
+Discovering a resource, matching its attributes and reading its bytes are separate
+outcomes. Unknown metadata stays unknown; requested attributes do not become
+claims about the selected font. Strict acceptance and confidence-based matching
+have different contracts.
 
-Promises now retain their result and close a completion channel to notify all
-waiters. Completion requires no receiver. Repeated and concurrent awaits return
-the same font/error pair. Canceling a wait affects only that waiter; search
-cancellation is separate and cooperative. An observed completed result takes
-precedence over wait cancellation, and nil wait contexts are supported.
+A readable fallback may accompany a failed lookup. The error must survive, and
+the fallback must not be cached as a successful match for that request. Explicit
+access to a default font is a separate operation. Wrapped errors retain their
+causes so callers can distinguish absence, ambiguity, unsupported data and IO
+failure.
 
-Regressions cover abandoned promises, canceled waiters, repeated and concurrent
-awaits, deadlines, and search cancellation. See
-[promise_lifecycle_test.go](../locate/promise_lifecycle_test.go) and
-[PROMISE-LIFECYCLE.md](PROMISE-LIFECYCLE.md).
+## Promise and resource lifetime
 
-Legacy adapters still do not make underlying I/O cancellable; see issue 4.
+A promise retains one result for repeated and concurrent observers; waiting does
+not consume it. Search cancellation and cancellation of an individual wait are
+separate. See the [promise lifecycle](PROMISE-LIFECYCLE.md).
 
-## 2. Truthful Match and Fallback Results: Addressed for Installed Fonts
+A resource identifies where bytes can be read. Neither a catalog snapshot nor a
+local path guarantees that later reads return the same version. Consumers that
+need stable bytes retain an obtained snapshot, or verify the content identity
+appropriate to their workflow. Resources needed through layout and rendering
+must remain available for that lifetime.
 
-**Fixed:** the embedded provider previously returned its last candidate even if
-nothing matched. Missing names and mismatched variants now return NullFont and
-an error. The pipeline can try later providers or return its registry fallback
-with a lookup error, without caching that fallback as a successful request match.
-Explicit default access through `fallbackfont.Default()` and
-`fontfind.FallbackFont()` remains available.
+## Cache identity and policy isolation
 
-Tests cover matching variants, misses, pipeline continuation, cache behavior,
-and readable defaults in [fallback_test.go](../locate/fallbackfont/fallback_test.go).
+A registry belongs to one provider and fallback policy: a cache hit bypasses the
+provider chain. Changing provider order, configuration or fallback policy calls
+for a fresh registry. Global convenience functions share a registry; clients with
+incompatible policies use separate registries and pipelines.
 
-**FONTFIND-01 implemented:** `Request` and `ScalableFont.Match()` separate requested
-attributes from actual numeric weight/slant, match quality and metadata evidence.
-Strict lookup uses a trusted numeric fontconfig catalog or saved macOS catalog
-plus requested-family file metadata. It never uses directory scanning. Legacy
-directory results explicitly report unknown actual attributes and unverified
-quality; legacy fields no longer repeat the requested variant.
+Request keys are opaque. They preserve literal patterns and numeric style/weight
+without conflating case, whitespace, dotted names or the reserved fallback entry.
+Strict requests use a separate namespace and verify selected attributes on hits.
+Keys do not encode the provider policy itself.
 
-Strict pipelines use distinct cache keys and verify selected attributes on hits.
-Both pipelines retain wrapped provider errors; a readable fallback retains the
-unsuccessful lookup status. Catalog duplicates surface ambiguity, and collections,
-variable fonts and unsupported formats are explicit failures. Catalog freshness,
-byte-version retention and application acceptance remain client responsibilities.
-See [HANDOFFS.md](HANDOFFS.md#fontfind-01-verified-installed-font-matches) and the
-[systemfont guide](../locate/systemfont/README.md) for export and selection policy.
-Google and embedded legacy APIs remain byte-discovery providers; this increment
-does not add strict matching for those sources.
+Persistent managed caching has a different identity model. Content-addressed
+objects identify bytes; references identify a remote URL/version or a preparation
+input and policy. Reusing an object, avoiding a download and reusing a prepared
+result are distinct outcomes. See [managed caching](tyse-font-discovery-and-instancing.md#managed-caching-and-google-fonts).
 
-## 3. Cache Keys and Policy Isolation: Addressed
+## Provider state and shared services
 
-Old normalization merged styles and weights, stripped dotted suffixes, folded
-case, trimmed whitespace, and replaced spaces with underscores. It could also
-collide with the reserved `"fallback"` entry.
+Reusable locators own their initialization state, including initialization
+failures. New locators reload configuration or retry that initialization;
+one-shot lookups initialize independently. Configuration stays immutable while
+in use. Shared custom IO and logging services must support concurrent callers.
 
-Keys now preserve the exact pattern and numeric style/weight in an unambiguous
-representation separate from the reserved fallback key. Treat keys as opaque;
-regenerate persisted keys produced by the old format. The public
-`NormalizeFontname` signature is unchanged.
+Registry logging observes a consistent snapshot and invokes user callbacks
+outside registry locks. Logging must not alter provider configuration or lookup
+policy. Separate registries and locators do not isolate shared disk-cache paths
+or all host filesystem operations.
 
-Regressions verify 600 distinct descriptors and subsequent cache hits, plus
-separate registries with different provider orders and fallbacks. See
-[cache_identity_test.go](../locate/cache_identity_test.go).
+## Cancellation boundaries
 
-**Policy contract:** cache hits bypass providers. Create a fresh registry when
-provider order, configuration, or fallback policy changes. Keys do not encode
-policy identity. Global convenience functions share a registry; clients with
-incompatible policies should use separate pipelines and registries.
+Context-aware HTTP requests and external commands can cooperate with
+cancellation. Synchronous filesystem calls and host directory enumeration may
+not be interruptible while running. A context-aware wrapper around a legacy
+provider cannot promise more than its underlying IO supports.
 
-## 4. Resource and Provider I/O: Partly Fixed
+Operations check cancellation before accepting work or publishing output at
+their supported boundaries. Cancellation after publication does not undo a
+completed output. Results must let callers distinguish a failed operation with
+no publication from a completed publication followed by a cleanup or reporting
+error.
 
-### Completed Concurrency Fixes
+## Read limits and publication
 
-- Registry logging now snapshots under lock, releases the lock before logger
-  callbacks, prints actual paths, and respects configured trace levels. A race
-  test reproduced the previous concurrent map access.
-- System-font locators own their font-list initialization state. Concurrent tests
-  reproduced the old first-client-wins contamination.
-- Direct Google lookups initialize independently and no longer inherit another
-  client's directory initialization failure. A fixture test reproduced a missing
-  API key poisoning later direct lookups.
-- Reusable `Find` locators retain their own initialization caches. Direct lookup
-  calls initialize on each call. Google listing no longer changes trace levels.
+Checking the length after reading a whole resource does not bound allocation.
+A bounded read must enforce its limit while reading, including inputs with
+unknown or misleading sizes, and preserve read and resource-closure errors.
 
-Tests: [log_test.go](../fontregistry/log_test.go),
-[systemfont/state_test.go](../locate/systemfont/state_test.go), and
-[googlefont/state_test.go](../locate/googlefont/state_test.go).
+Limits on managed downloads or catalog input do not establish a general limit
+for `ReadFontData`, uncached local obtaining or legacy Google downloads. Their
+compatibility and default-limit policies need separate decisions.
 
-Create new locators to reload configuration or retry cached initialization
-failures. Keep configuration immutable during use. Shared custom I/O and loggers
-must support concurrent use. Separate registries and locators do not isolate
-shared disk-cache paths or all host filesystem operations.
+Complete-file publication and download coordination solve different problems.
+Publication prevents readers from observing partial destinations. Coordination
+avoids redundant work for the same destination. A cache can publish safely while
+still allowing concurrent duplicate downloads. Complete unreferenced objects
+may survive a later failure; they are different from partial objects.
 
-### Selected-font IO Injection: Fixed
+## Open work
 
-Both system-font lookup routes now construct the selected resource's filesystem
-through the supplied `IO.DirFS`. The resource retains that filesystem for later
-reads, including the `ReadFileFS` fast path. Virtual data takes precedence over
-same-named host files, and virtual read failures propagate without host fallback.
-Nil IO continues to use the OS. Directory enumeration remains host-based through
-`go-findfont`.
+- [ ] **Caller-controlled bounded reads.** Define a size-limit error and preserve
+  existing `ReadFontData` behavior while offering bounded allocation. Cover exact
+  limits, oversized input, unknown or misleading sizes, read errors and closure.
+  Decide separately whether legacy Google catalog and download reads should
+  have default limits.
+- [ ] **Broader cancellable provider IO.** Extend context-aware behavior through
+  legacy providers, HTTP requests and traversal/copy boundaries, with compatible
+  adapters and explicit limits for operations that cannot be interrupted.
+- [ ] **Complete-file publication for legacy downloads.** The legacy Google
+  download cache needs publication that protects its final destination on copy,
+  close or cancellation failure, including suitable injectable IO capabilities
+  and cleanup semantics. Managed-cache objects already have complete-file
+  publication; this gap concerns the separate legacy cache.
+- [ ] **Same-destination download coordination.** Consider in-process
+  coordination for managed and legacy cache misses, including independent
+  caller cancellation. Keep deduplication separate from publication correctness.
+- [ ] **Optional cross-process cache coordination.** Decide whether its benefits
+  justify portable locking and stale-lock recovery. This is separate from the
+  project collector's exclusive-writer contract.
 
-Controlled regressions in [io_test.go](../locate/systemfont/io_test.go) reproduce
-the original bypass using a temporary overlay of the old implementation and pass
-with the fix. Existing concurrent locator tests now also check isolated font
-bytes. The saved macOS adapter now follows the same contract for targeted
-metadata reads and subsequent loading. Controlled tests prove virtual metadata
-takes precedence over conflicting host bytes and unrelated families stay unread.
-See [HANDOFFS.md](HANDOFFS.md#fontfind-03-honor-io-for-selected-font-filesystems).
-
-### Resource Provenance and Local Paths: Implemented
-
-`ScalableFont.Path()` retains its filesystem-relative meaning. `Provenance()`
-reports discovery provider, byte source and selected origin; `LocalPath()` adds
-an optional absolute path only when the retained filesystem explicitly supplies
-its OS mapping. System IO provides that capability. Virtual/opaque filesystems
-do not inherit OS paths from catalog labels or cache directory strings, and
-replacing a resource clears its previous provenance.
-
-Google Fonts keeps remote discovery provenance while exposing the actual cached
-file's local path for OS-backed caches. Fresh downloads, file hits and registry
-hits retain it; virtual caches omit the path. Getters perform no I/O. Symlink
-paths are preserved for caller-owned file-identity checks.
-
-Controlled tests cover equal basenames in distinct directories, spaces,
-approximate selections, symlink traversal, relative roots, embedded and virtual
-sources, host-name collisions, and Google cache layouts. See
-[HANDOFFS.md](HANDOFFS.md#fontfind-02-resource-origin-and-local-path-access).
-The macOS catalog route has the same optional local-path and retained-source contract.
-
-### Remaining Work
-
-Estimates include implementation and regression tests in focused development
-days. These are planning ranges, not commitments. Cancellation scope and
-cross-process coordination are the main uncertainties.
-
-| Follow-up | Risk | Effort | Proposed scope |
-| --- | --- | --- | --- |
-| Bounded reads | Low | 0.5-1 day | Add a caller-specified limit and clear size-limit error; retain ReadFontData compatibility and bound allocation during reading. |
-| Cancellable provider I/O | Medium | 1.5-3 days | Add context-aware providers and HTTP requests, cancellation checks during traversal/copying, and compatibility adapters. |
-| Shared download-cache coordination | Medium | 1-2 days | Atomically publish complete downloads and coordinate same-destination downloads within the process. |
-
-Allow roughly **4-7 focused development days** for the combined work and
-integration. Strict cross-process coordination adds approximately **1-2 days**,
-with portability and stale-lock concerns.
-
-Bounded-read tests should cover exact limits, oversized inputs, unknown or
-misleading sizes, read errors, and resource closure. Checking length after
-`ReadFontData` does not bound allocation. Applying limits to Google directory
-JSON and downloads is additional scope requiring separate defaults.
-
-Cancellation remains cooperative at supported boundaries. HTTP requests can be
-canceled, but filesystem calls and the external system-font search library may
-not be interruptible while running. Adapting legacy providers does not make their
-I/O cancellable.
-
-Download correctness and deduplication are separate goals. Temporary files and
-atomic publication protect readers from partial destinations; per-destination
-coordination avoids duplicate downloads. The injectable I/O API needs additional
-operations and failure/cleanup tests. Neither atomic publication nor download
-coordination has been implemented yet.
-
-Recommended sequence:
-
-1. Bounded reads.
-2. Atomic cache publication to protect correctness on failure or cancellation.
-3. Context-aware provider I/O.
-4. Download deduplication if needed; strict cross-process locking is optional scope.
-
-## Validation
-
-The full offline suite passed with the race detector after FONTFIND-01, including
-the selected-font IO, provenance and concurrency regressions:
-
-```sh
-go test -race ./... -skip '^TestResolveGoogleFont$' -count=1 -timeout=60s
-```
-
-The live Google integration test is explicitly skipped; controlled Google tests
-still run. This covers exercised paths, not cancellation or download-coordination
-guarantees for remaining work.
+Product extensions are listed under [future directions](tyse-font-discovery-and-instancing.md#future-directions).
+Native exporter validation is tracked under [open platform validation](HANDOFFS.md#open-platform-validation).
